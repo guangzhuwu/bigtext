@@ -9,6 +9,7 @@ and check the documentation alongside them.
 |---|---|
 | `manifest-v1.workspace.jsonl` | Workspace manifest version 1 (no `mtime_ns`) |
 | `manifest-v2.workspace.jsonl` | Workspace manifest version 2 (with `mtime_ns`) |
+| `manifest-v3.workspace.jsonl` | Workspace manifest version 3 with `follow_links` |
 | `patch.jsonl` | Ordinary patch with duplicate keys merged field-wise |
 | `patch-conflict.jsonl` | Two patch lines disagreeing about one field |
 | `patch-composite.jsonl` | Patch keyed by two fields (`src`, `id`) |

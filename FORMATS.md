@@ -15,9 +15,9 @@ entry points.
   meaning of an existing member. Removing or renaming a documented member, changing its type, or
   changing how a required member is interpreted requires a new version where the format carries
   one.
-- Workspace manifests carry `format` and `version`; this release reads version 1 and 2 and writes
-  version 2. A manifest with another format or an unsupported version is refused with an error
-  naming the problem, not guessed at. The report carries `kind` and `version` (currently 1).
+- Workspace manifests carry `format` and `version`; this release reads versions 1, 2 and 3 and
+  writes version 3. A manifest with another format or an unsupported version is refused with an
+  error naming the problem, not guessed at. The report carries `kind` and `version` (currently 1).
 - Patch, ledger, settings and session files do not carry a numeric version. Their documented
   members and line prefixes remain readable; an older reader can skip a line it does not know (for
   example an unknown session prefix) or a ledger member it does not need. A record that cannot be
@@ -36,29 +36,37 @@ The first non-blank line is the header:
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `format` | string | Always `verilume-workspace`. Another value is refused as not a manifest. |
-| `version` | integer | `1` or `2`. This release writes `2` and reads `1..=2`. Version `3` or higher is refused with "version N is not supported". |
+| `version` | integer | `1`, `2` or `3`. This release writes `3` and reads `1..=3`. Version `4` or higher is refused with "version N is not supported". |
 | `root` | string | The folder the manifest describes. The writer canonicalizes it; the reader returns it as recorded. |
 | `created` | integer, optional | Unix seconds when the manifest was written. Omitted when unknown. |
+| `follow_links` | boolean, optional | `true` when the manifest was built with `--follow-links`. Omitted when false, which is also what versions 1 and 2 mean. |
 
 Each following non-blank line is an entry:
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `path` | string | Path relative to `root`, using `/` as separator. |
+| `path` | string | Path relative to `root`, using `/` as separator. Must not escape `root`: absolute paths, `..` parts, empty paths and backslashes are refused with the line number. |
 | `size` | integer | File size in bytes. |
 | `mtime` | integer, optional | Modification time in Unix seconds. |
-| `mtime_ns` | integer, optional | Modification time in Unix nanoseconds. Version 1 manifests do not carry it; version 2 writers include it when the filesystem reports it. |
+| `mtime_ns` | integer, optional | Modification time in Unix nanoseconds. Version 1 manifests do not carry it; version 2 and later writers include it when the filesystem reports it. |
 
 A malformed entry is reported with its line number. Unknown members are ignored. The reader checks
 the header on open and validates `format` and `version`; it does not require every entry to carry
-both time fields.
+both time fields, and every entry path must stay inside `root`.
 
 Writing an index walks the workspace folder by folder: files first, then subfolders ordered by
 name, recursively (a depth-first walk). Temporary files written by the editor
-(`.verilume.tmp`, `.bigtext.tmp`, `.bak.tmp`) and the manifest destination are excluded. The
-manifest is replaced atomically so a reader never sees a half-written header. `workspace diff` is
-read-only; `workspace refresh` compares against the existing manifest and rewrites it in version
-2. Version 1 manifests compare by `mtime` (seconds); version 2 stamps can use `mtime_ns`.
+(`.verilume.tmp`, `.bigtext.tmp`, `.bak.tmp`) and the manifest destination are excluded. By
+default a directory symbolic link is not walked; a file link is listed only when its resolved
+target stays inside the workspace root, and a link that leads outside is skipped. With
+`--follow-links`, directory links whose target is inside the root are walked, a link back to a
+folder already on the walk chain is skipped so cycles end, and a directory link that leads
+outside the root is refused with an error. A file link still has to resolve inside the root.
+The manifest is replaced atomically so a reader never sees a half-written header. `workspace diff`
+is read-only; `workspace refresh` compares against the existing manifest and rewrites it in
+version 3, keeping a `follow_links` header set to true for later refreshes. Version 1 manifests
+compare by `mtime` (seconds); version 2 and later stamps can use `mtime_ns`. Readers check that a
+link read from the disk still resolves inside the root before opening it.
 
 `tests/formats/manifest-v1.workspace.jsonl`:
 
@@ -72,6 +80,14 @@ read-only; `workspace refresh` compares against the existing manifest and rewrit
 
 ```json
 {"format":"verilume-workspace","version":2,"root":"/data/corpus","created":1700000000}
+{"path":"README.md","size":128,"mtime":1700000100,"mtime_ns":1700000100123456789}
+{"path":"data/clean.jsonl","size":64,"mtime":1700000200}
+```
+
+`tests/formats/manifest-v3.workspace.jsonl` records the symbolic-link policy:
+
+```json
+{"format":"verilume-workspace","version":3,"root":"/data/corpus","created":1700000000,"follow_links":true}
 {"path":"README.md","size":128,"mtime":1700000100,"mtime_ns":1700000100123456789}
 {"path":"data/clean.jsonl","size":64,"mtime":1700000200}
 ```
@@ -422,7 +438,8 @@ Exit codes are stable; `--json` does not change the code for a given outcome.
 
 ### Workspace commands
 
-`workspace index ROOT --out INDEX [--json]` writes a version 2 manifest. Its JSON record has
+`workspace index ROOT --out INDEX [--follow-links] [--json]` writes a version 3 manifest. Its JSON
+record has
 `{"index","root","files","bytes","excluded","excluded_by_rule","unreadable","capped"}`: the
 manifest path, workspace root, file and byte counts, excluded counts (total and by `--except`
 rule), unreadable count, and whether the file cap was reached. Errors return 2.
@@ -813,6 +830,7 @@ turning off line-ending conversion so the files stay as shown:
 | --- | --- |
 | `manifest-v1.workspace.jsonl` | Version 1 workspace manifest (no `mtime_ns`). |
 | `manifest-v2.workspace.jsonl` | Version 2 workspace manifest (with `mtime_ns`). |
+| `manifest-v3.workspace.jsonl` | Version 3 workspace manifest with `follow_links`. |
 | `patch.jsonl` | Ordinary patch with duplicate keys merged field-wise. |
 | `patch-conflict.jsonl` | Two patch lines disagreeing about one field. |
 | `patch-composite.jsonl` | Patch keyed by two fields (`src`, `id`). |

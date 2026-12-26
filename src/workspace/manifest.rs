@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -16,8 +17,9 @@ use crate::jobs::CancelToken;
 use super::{mtime_ns, mtime_secs};
 
 const FORMAT: &str = "verilume-workspace";
-/// What this build writes. Version 1 has no `mtime_ns`; both are read (see `Manifest::open`).
-const VERSION: u32 = 2;
+/// What this build writes. Version 1 has no `mtime_ns`; version 3 records the symbolic-link policy
+/// in `follow_links`; every older version is still read (see `Manifest::open`).
+const VERSION: u32 = 3;
 /// The oldest manifest version this build can read.
 const MIN_VERSION: u32 = 1;
 
@@ -65,6 +67,12 @@ pub struct Header {
     pub root: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created: Option<u64>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub follow_links: bool,
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
 }
 
 /// One indexed file, with a path relative to the manifest root and `/` separators. Version 1
@@ -166,6 +174,17 @@ impl IndexSummary {
 /// for them, applies the same `--names`/`--except` masks as the other folder tools, and orders
 /// names within each folder so the manifest is stable across runs.
 pub fn write_index(dir: &Path, dest: &Path, opts: &IndexOpts) -> io::Result<IndexSummary> {
+    write_index_with_links(dir, dest, opts, false)
+}
+
+/// Like [`write_index`], with directory links followed when `follow_links` is true. The header
+/// records the choice so a later refresh follows the same policy.
+pub fn write_index_with_links(
+    dir: &Path,
+    dest: &Path,
+    opts: &IndexOpts,
+    follow_links: bool,
+) -> io::Result<IndexSummary> {
     if dest.is_dir() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -195,7 +214,14 @@ pub fn write_index(dir: &Path, dest: &Path, opts: &IndexOpts) -> io::Result<Inde
     let file = crate::save::create_temp(&temp, dest)?;
     // An index is as large as the folder it lists, which is a number nobody agreed to.
     let mut w = BufWriter::new(crate::decompress::guarded(&temp, file));
-    let summary = match write_index_to_root(&root, &mut w, opts, skip_rel.as_deref()) {
+    let summary = match write_index_to_root(
+        &root,
+        &mut w,
+        opts,
+        skip_rel.as_deref(),
+        Some(dest_abs.as_path()),
+        follow_links,
+    ) {
         Ok(s) => s,
         Err(e) => {
             drop(w);
@@ -241,16 +267,18 @@ fn write_index_to_root<W: Write>(
     w: &mut W,
     opts: &IndexOpts,
     skip_rel: Option<&Path>,
+    skip_abs: Option<&Path>,
+    follow_links: bool,
 ) -> io::Result<IndexSummary> {
-    write_header(w, root)?;
-    let mut walk = Walker::new(root, opts, skip_rel);
+    write_header(w, root, follow_links)?;
+    let mut walk = Walker::new(root, opts, skip_rel, skip_abs, follow_links);
     while let Some(entry) = walk.next()? {
         write_entry(w, &entry)?;
     }
     Ok(walk.summary)
 }
 
-fn write_header<W: Write>(w: &mut W, root: &Path) -> io::Result<()> {
+fn write_header<W: Write>(w: &mut W, root: &Path, follow_links: bool) -> io::Result<()> {
     let header = Header {
         format: FORMAT.into(),
         version: VERSION,
@@ -259,31 +287,79 @@ fn write_header<W: Write>(w: &mut W, root: &Path) -> io::Result<()> {
             .duration_since(UNIX_EPOCH)
             .ok()
             .map(|d| d.as_secs()),
+        follow_links,
     };
     serde_json::to_writer(&mut *w, &header).map_err(io::Error::other)?;
     w.write_all(b"\n")
 }
 
+/// One folder on the walk stack. With `--follow-links` its canonical path and the chain of
+/// canonical folders above it are carried along, so a link back to any of them is skipped
+/// instead of walked forever. A chain, not just a prefix test, is what catches two sibling
+/// links that chase each other.
+struct DirWork {
+    path: PathBuf,
+    canon: Option<PathBuf>,
+    ancestors: Option<Arc<Ancestor>>,
+}
+
+struct Ancestor {
+    canon: PathBuf,
+    parent: Option<Arc<Ancestor>>,
+}
+
+fn is_ancestor(anc: &Option<Arc<Ancestor>>, target: &Path) -> bool {
+    let mut at = anc.as_deref();
+    while let Some(a) = at {
+        if a.canon == target {
+            return true;
+        }
+        at = a.parent.as_deref();
+    }
+    false
+}
+
+struct QueuedFile {
+    path: PathBuf,
+    md: fs::Metadata,
+}
+
 /// Walks a folder in the order a manifest stores its entries, one file at a time: every folder's
 /// files by name, then its subfolders by name, depth first. Nothing about the folder is held in
 /// memory beyond the folder being read, so a refresh of a million files costs a folder's names.
+/// Directory links are never walked unless `follow_links` is set; file links are listed only when
+/// their resolved target stays inside the root.
 struct Walker<'a> {
     root: &'a Path,
     opts: &'a IndexOpts<'a>,
+    follow_links: bool,
     skip_rel: Option<PathBuf>,
-    stack: Vec<PathBuf>,
-    files: Vec<fs::DirEntry>,
+    skip_abs: Option<PathBuf>,
+    stack: Vec<DirWork>,
+    files: Vec<QueuedFile>,
     summary: IndexSummary,
     done: bool,
 }
 
 impl<'a> Walker<'a> {
-    fn new(root: &'a Path, opts: &'a IndexOpts<'a>, skip_rel: Option<&Path>) -> Walker<'a> {
+    fn new(
+        root: &'a Path,
+        opts: &'a IndexOpts<'a>,
+        skip_rel: Option<&Path>,
+        skip_abs: Option<&Path>,
+        follow_links: bool,
+    ) -> Walker<'a> {
         Walker {
             root,
             opts,
+            follow_links,
             skip_rel: skip_rel.map(Path::to_path_buf),
-            stack: vec![root.to_path_buf()],
+            skip_abs: skip_abs.map(Path::to_path_buf),
+            stack: vec![DirWork {
+                path: root.to_path_buf(),
+                canon: follow_links.then(|| root.to_path_buf()),
+                ancestors: None,
+            }],
             files: Vec::new(),
             summary: IndexSummary {
                 root: root.to_path_buf(),
@@ -312,7 +388,7 @@ impl<'a> Walker<'a> {
                 self.done = true;
                 return Ok(None);
             }
-            let Some(e) = self.files.pop() else {
+            let Some(file) = self.files.pop() else {
                 let Some(d) = self.stack.pop() else {
                     self.done = true;
                     return Ok(None);
@@ -320,7 +396,7 @@ impl<'a> Walker<'a> {
                 self.open(&d)?;
                 continue;
             };
-            if let Some(entry) = self.entry(&e)? {
+            if let Some(entry) = self.entry(&file) {
                 self.summary.files += 1;
                 self.summary.bytes += entry.size;
                 return Ok(Some(entry));
@@ -330,10 +406,10 @@ impl<'a> Walker<'a> {
 
     /// Reads one folder: its files queue up for `next` and its subfolders go on the stack, so the
     /// stack's top is always the next folder the walk descends into.
-    fn open(&mut self, d: &Path) -> io::Result<()> {
-        let rd = match fs::read_dir(d) {
+    fn open(&mut self, d: &DirWork) -> io::Result<()> {
+        let rd = match fs::read_dir(&d.path) {
             Ok(rd) => rd,
-            Err(e) if d == self.root => return Err(e),
+            Err(e) if d.path == self.root => return Err(e),
             Err(_) => {
                 self.summary.unreadable += 1;
                 return Ok(());
@@ -355,20 +431,116 @@ impl<'a> Walker<'a> {
                 self.summary.unreadable += 1;
                 continue;
             };
+            let path = e.path();
+            let is_link = t.is_symlink();
+            let mut is_dir = t.is_dir();
+            let mut is_file = t.is_file();
+            let mut resolved: Option<PathBuf> = None;
+            let mut link_md: Option<fs::Metadata> = None;
+            if is_link {
+                let target = match fs::canonicalize(&path) {
+                    Ok(target) => target,
+                    Err(_) => {
+                        self.summary.unreadable += 1;
+                        continue;
+                    }
+                };
+                if self.skip_abs.as_deref() == Some(target.as_path()) {
+                    continue;
+                }
+                if !target.starts_with(self.root) {
+                    let outside_dir = fs::metadata(&target).map(|m| m.is_dir()).unwrap_or(false);
+                    if self.follow_links && outside_dir {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidInput,
+                            format!(
+                                "{}: symbolic link leads outside the workspace root {}",
+                                path.display(),
+                                self.root.display()
+                            ),
+                        ));
+                    }
+                    continue;
+                }
+                let md = match fs::metadata(&target) {
+                    Ok(md) => md,
+                    Err(_) => {
+                        self.summary.unreadable += 1;
+                        continue;
+                    }
+                };
+                is_dir = md.is_dir();
+                is_file = md.is_file();
+                link_md = Some(md);
+                resolved = Some(target);
+            }
             let asked =
                 || self.opts.names.is_empty() || self.opts.names.iter().any(|p| wildcard(p, &name));
             let walked = self.opts.hidden || !name.starts_with('.');
             let fits = self.opts.except.iter().position(|p| wildcard(p, &name));
-            if let Some(k) = fits.filter(|_| if t.is_dir() { walked } else { asked() }) {
+            if let Some(k) = fits.filter(|_| if is_dir { walked } else { asked() }) {
                 self.summary.excluded[k] += 1;
                 continue;
             }
-            if t.is_dir() {
-                if walked {
-                    subdirs.push(e.path());
+            if is_dir {
+                if !walked || (is_link && !self.follow_links) {
+                    continue;
                 }
-            } else if t.is_file() && asked() {
-                files.push(e);
+                let canon = if self.follow_links {
+                    let target = match resolved {
+                        Some(target) => target,
+                        None => match fs::canonicalize(&path) {
+                            Ok(target) => target,
+                            Err(_) => {
+                                self.summary.unreadable += 1;
+                                continue;
+                            }
+                        },
+                    };
+                    if d.canon.as_deref() == Some(target.as_path())
+                        || is_ancestor(&d.ancestors, &target)
+                    {
+                        continue;
+                    }
+                    Some(target)
+                } else {
+                    None
+                };
+                let ancestors = if self.follow_links {
+                    d.canon.as_ref().map(|c| {
+                        Arc::new(Ancestor {
+                            canon: c.clone(),
+                            parent: d.ancestors.clone(),
+                        })
+                    })
+                } else {
+                    None
+                };
+                subdirs.push(DirWork {
+                    path,
+                    canon,
+                    ancestors,
+                });
+            } else if is_file && asked() {
+                if let Ok(rel) = path.strip_prefix(self.root) {
+                    if self.skip_rel.as_deref().is_some_and(|skip| skip == rel) {
+                        continue;
+                    }
+                }
+                if ours(&name) {
+                    continue;
+                }
+                let md = match link_md {
+                    Some(md) => md,
+                    None => match e.metadata() {
+                        Ok(md) => md,
+                        Err(_) => {
+                            self.summary.unreadable += 1;
+                            continue;
+                        }
+                    },
+                };
+                files.push(QueuedFile { path, md });
             }
         }
         for s in subdirs.into_iter().rev() {
@@ -379,33 +551,16 @@ impl<'a> Walker<'a> {
         Ok(())
     }
 
-    /// One queued directory entry as a manifest entry, or `None` when it is a file of Verilume's
-    /// own, the manifest being written, or a stat that failed.
-    fn entry(&mut self, e: &fs::DirEntry) -> io::Result<Option<Entry>> {
-        let name = e.file_name().to_string_lossy().into_owned();
-        if ours(&name) {
-            return Ok(None);
-        }
-        let path = e.path();
-        let Ok(rel) = path.strip_prefix(self.root) else {
-            return Ok(None);
-        };
-        if self.skip_rel.as_deref().is_some_and(|skip| skip == rel) {
-            return Ok(None);
-        }
-        let md = match e.metadata() {
-            Ok(md) => md,
-            Err(_) => {
-                self.summary.unreadable += 1;
-                return Ok(None);
-            }
-        };
-        Ok(Some(Entry {
+    /// One queued file as a manifest entry, or `None` when it is a file of Verilume's own or the
+    /// manifest being written.
+    fn entry(&self, file: &QueuedFile) -> Option<Entry> {
+        let rel = file.path.strip_prefix(self.root).ok()?;
+        Some(Entry {
             path: rel_string(rel),
-            size: md.len(),
-            mtime: mtime_secs(&md),
-            mtime_ns: mtime_ns(&md),
-        }))
+            size: file.md.len(),
+            mtime: mtime_secs(&file.md),
+            mtime_ns: mtime_ns(&file.md),
+        })
     }
 }
 
@@ -528,6 +683,24 @@ impl<'a> RefreshOpts<'a> {
     }
 }
 
+/// A manifest path is a relative name inside the root: no parent step, no root or drive prefix.
+/// Rejecting anything else keeps a hand-edited or hostile manifest from reaching outside the root
+/// through search, audit, difference or refresh.
+fn safe_rel(path: &str) -> bool {
+    if path.is_empty() || path.contains('\\') {
+        return false;
+    }
+    let mut normal = 0;
+    for c in Path::new(path).components() {
+        if matches!(c, std::path::Component::Normal(_)) {
+            normal += 1;
+        } else {
+            return false;
+        }
+    }
+    normal > 0
+}
+
 /// Streaming reader for a manifest.
 pub struct Manifest {
     path: PathBuf,
@@ -607,6 +780,15 @@ impl Manifest {
                     format!("line {}: not a workspace entry: {e}", self.line_no),
                 )
             })?;
+            if !safe_rel(&entry.path) {
+                return Err(bad(
+                    &self.path,
+                    format!(
+                        "line {}: path {:?} leaves the workspace root",
+                        self.line_no, entry.path
+                    ),
+                ));
+            }
             return Ok(Some(entry));
         }
     }
@@ -676,6 +858,16 @@ pub fn stats(index: &Path, cancel: &CancelToken) -> io::Result<Stats> {
 /// refresh leaves the old index usable. A folder that moved or was renamed is an error unless
 /// `opts.root` names the new place: silently following a stale path would index the wrong folder.
 pub fn refresh(index: &Path, opts: &RefreshOpts) -> io::Result<Diff> {
+    refresh_with_links(index, opts, false)
+}
+
+/// Like [`refresh`], following directory links when `follow_links` is true or the existing
+/// manifest's header says it already did.
+pub fn refresh_with_links(
+    index: &Path,
+    opts: &RefreshOpts,
+    follow_links: bool,
+) -> io::Result<Diff> {
     if index.is_dir() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -683,6 +875,7 @@ pub fn refresh(index: &Path, opts: &RefreshOpts) -> io::Result<Diff> {
         ));
     }
     let mut old = Manifest::open(index)?;
+    let follow_links = follow_links || old.header().follow_links;
     let named = old.root();
     let root = match opts.root {
         Some(dir) => fs::canonicalize(dir)
@@ -700,8 +893,9 @@ pub fn refresh(index: &Path, opts: &RefreshOpts) -> io::Result<Diff> {
         })?,
     };
     // An index kept inside its own folder must not list itself.
-    let skip_rel = fs::canonicalize(index)
-        .ok()
+    let index_abs = fs::canonicalize(index).ok();
+    let skip_rel = index_abs
+        .as_deref()
         .and_then(|abs| abs.strip_prefix(&root).ok().map(Path::to_path_buf));
     let io_opts = IndexOpts {
         names: opts.names,
@@ -726,6 +920,8 @@ pub fn refresh(index: &Path, opts: &RefreshOpts) -> io::Result<Diff> {
         &mut w,
         &io_opts,
         skip_rel.as_deref(),
+        index_abs.as_deref(),
+        follow_links,
         opts.limit,
         &mut diff,
     ) {
@@ -755,11 +951,13 @@ fn refresh_into(
     w: &mut BufWriter<crate::decompress::SpaceGuard<File>>,
     opts: &IndexOpts,
     skip_rel: Option<&Path>,
+    skip_abs: Option<&Path>,
+    follow_links: bool,
     limit: usize,
     diff: &mut Diff,
 ) -> io::Result<()> {
-    write_header(w, root)?;
-    let mut walk = Walker::new(root, opts, skip_rel);
+    write_header(w, root, follow_links)?;
+    let mut walk = Walker::new(root, opts, skip_rel, skip_abs, follow_links);
     let mut last_key: Option<String> = None;
     let mut disk = walk.next()?;
     let mut held = next_ordered(old, &mut last_key)?;
@@ -934,7 +1132,22 @@ pub fn diff_disk(index: &Path, limit: usize, cancel: &CancelToken) -> io::Result
         }
         let from = entry.stamp();
         let path = root.join(&entry.path);
-        match fs::metadata(&path) {
+        let resolved = match fs::canonicalize(&path) {
+            Ok(r) => r,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                diff.add(limit, Status::Missing, &entry.path, Some(from), None);
+                continue;
+            }
+            Err(_) => {
+                diff.add(limit, Status::Unreadable, &entry.path, Some(from), None);
+                continue;
+            }
+        };
+        if !resolved.starts_with(&root) {
+            diff.add(limit, Status::Unreadable, &entry.path, Some(from), None);
+            continue;
+        }
+        match fs::metadata(&resolved) {
             Ok(md) if md.is_file() => {
                 let to = Stamp::of(&md);
                 let status = if from.differs(&to) {
@@ -944,7 +1157,7 @@ pub fn diff_disk(index: &Path, limit: usize, cancel: &CancelToken) -> io::Result
                 };
                 diff.add(limit, status, &entry.path, Some(from), Some(to));
             }
-            // A folder, a socket or a dangling link where the index named a file.
+            // A folder or a socket where the index named a file.
             Ok(_) => diff.add(limit, Status::Missing, &entry.path, Some(from), None),
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 diff.add(limit, Status::Missing, &entry.path, Some(from), None)
@@ -1023,7 +1236,7 @@ mod tests {
     }
 
     #[test]
-    fn writes_version_two_and_reads_version_one() {
+    fn writes_version_three_and_reads_older_versions() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         put(root, "one.txt", b"one\n");
@@ -1042,7 +1255,8 @@ mod tests {
             .map(str::to_string)
             .collect();
         let head: serde_json::Value = serde_json::from_str(&lines[0]).unwrap();
-        assert_eq!(head["version"], 2, "{}", lines[0]);
+        assert_eq!(head["version"], 3, "{}", lines[0]);
+        assert!(head.get("follow_links").is_none(), "{}", lines[0]);
         let rec: serde_json::Value = serde_json::from_str(&lines[1]).unwrap();
         assert_eq!(rec["path"], "one.txt");
         assert_eq!(rec["size"], 4);
@@ -1574,5 +1788,221 @@ mod tests {
         assert_eq!(d.rows[0].status, Status::Changed);
         let again = refresh(&index, &ropts).unwrap();
         assert_eq!((again.findings(), again.same), (0, 2));
+    }
+
+    #[cfg(unix)]
+    fn link(target: &Path, at: &Path) {
+        std::os::unix::fs::symlink(target, at).unwrap();
+    }
+
+    #[cfg(unix)]
+    fn indexed_paths(index: &Path) -> Vec<String> {
+        let mut m = Manifest::open(index).unwrap();
+        let mut paths = Vec::new();
+        while let Some(e) = m.next_entry().unwrap() {
+            paths.push(e.path);
+        }
+        paths
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn default_symlinks_include_files_inside_root_and_never_climb_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("corpus");
+        let outside = dir.path().join("outside");
+        put(&root, "top.txt", b"top\n");
+        put(&root, "real/one.txt", b"one\n");
+        put(&outside, "secret.txt", b"secret\n");
+        link(&root.join("real/one.txt"), &root.join("alias.txt"));
+        link(&outside.join("secret.txt"), &root.join("escape.txt"));
+        link(&root.join("real"), &root.join("linked"));
+
+        let index = dir.path().join("corpus.workspace.jsonl");
+        let cancel = CancelToken::new();
+        let opts = IndexOpts {
+            names: &[],
+            except: &[],
+            hidden: false,
+            max_files: None,
+            cancel: &cancel,
+        };
+        write_index(&root, &index, &opts).unwrap();
+        assert_eq!(
+            indexed_paths(&index),
+            vec![
+                "alias.txt".to_string(),
+                "top.txt".to_string(),
+                "real/one.txt".to_string()
+            ]
+        );
+        let header = Manifest::open(&index).unwrap().header().clone();
+        assert_eq!(header.version, 3);
+        assert!(!header.follow_links);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn follow_links_opt_in_walks_a_folder_link_and_refuses_outside() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("corpus");
+        let outside = dir.path().join("outside");
+        put(&root, "top.txt", b"top\n");
+        put(&root, "real/one.txt", b"one\n");
+        put(&outside, "secret.txt", b"secret\n");
+        link(&root.join("real/one.txt"), &root.join("alias.txt"));
+        link(&root.join("real"), &root.join("linked"));
+
+        let index = dir.path().join("corpus.workspace.jsonl");
+        let cancel = CancelToken::new();
+        let opts = IndexOpts {
+            names: &[],
+            except: &[],
+            hidden: false,
+            max_files: None,
+            cancel: &cancel,
+        };
+        write_index_with_links(&root, &index, &opts, true).unwrap();
+        assert_eq!(
+            indexed_paths(&index),
+            vec![
+                "alias.txt".to_string(),
+                "top.txt".to_string(),
+                "linked/one.txt".to_string(),
+                "real/one.txt".to_string()
+            ]
+        );
+        let header = Manifest::open(&index).unwrap().header().clone();
+        assert_eq!(header.version, 3);
+        assert!(header.follow_links);
+
+        link(&outside, &root.join("out"));
+        let refused = dir.path().join("refused.workspace.jsonl");
+        let err = write_index_with_links(&root, &refused, &opts, true).unwrap_err();
+        assert!(
+            err.to_string().contains("outside the workspace root"),
+            "{err}"
+        );
+        assert!(!refused.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn follow_links_stops_at_a_link_that_chases_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("corpus");
+        put(&root, "a/file.txt", b"a\n");
+        put(&root, "b/other.txt", b"b\n");
+        link(&root.join("b"), &root.join("a/to_b"));
+        link(&root.join("a"), &root.join("b/to_a"));
+        link(&root, &root.join("self"));
+
+        let index = dir.path().join("corpus.workspace.jsonl");
+        let cancel = CancelToken::new();
+        let opts = IndexOpts {
+            names: &[],
+            except: &[],
+            hidden: false,
+            max_files: None,
+            cancel: &cancel,
+        };
+        write_index_with_links(&root, &index, &opts, true).unwrap();
+        assert_eq!(
+            indexed_paths(&index),
+            vec![
+                "a/file.txt".to_string(),
+                "a/to_b/other.txt".to_string(),
+                "b/other.txt".to_string(),
+                "b/to_a/file.txt".to_string()
+            ]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refresh_follows_the_manifest_policy_and_upgrades_older_versions() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("corpus");
+        put(&root, "real/one.txt", b"one\n");
+        link(&root.join("real"), &root.join("linked"));
+        let index = dir.path().join("corpus.workspace.jsonl");
+        let cancel = CancelToken::new();
+        let opts = IndexOpts {
+            names: &[],
+            except: &[],
+            hidden: false,
+            max_files: None,
+            cancel: &cancel,
+        };
+        write_index(&root, &index, &opts).unwrap();
+        let v3 = fs::read_to_string(&index).unwrap();
+        fs::write(&index, v3.replacen("\"version\":3", "\"version\":2", 1)).unwrap();
+        let ropts = RefreshOpts::new(&cancel);
+
+        let d = refresh(&index, &ropts).unwrap();
+        assert_eq!(d.findings(), 0);
+        assert_eq!(indexed_paths(&index), vec!["real/one.txt".to_string()]);
+        let m = Manifest::open(&index).unwrap();
+        assert_eq!(m.header().version, 3);
+        assert!(!m.header().follow_links);
+
+        let d = refresh_with_links(&index, &ropts, true).unwrap();
+        assert_eq!(d.findings(), 1);
+        assert_eq!(
+            indexed_paths(&index),
+            vec!["linked/one.txt".to_string(), "real/one.txt".to_string()]
+        );
+        assert!(Manifest::open(&index).unwrap().header().follow_links);
+
+        let d = refresh(&index, &ropts).unwrap();
+        assert_eq!(d.findings(), 0);
+        assert!(Manifest::open(&index).unwrap().header().follow_links);
+    }
+
+    #[test]
+    fn refresh_upgrades_a_version_one_manifest_without_inventing_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("corpus");
+        put(&root, "real/one.txt", b"one\n");
+        let index = dir.path().join("corpus.workspace.jsonl");
+        let md = fs::metadata(root.join("real/one.txt")).unwrap();
+        let root_s = fs::canonicalize(&root).unwrap();
+        let old = format!(
+            "{{\"format\":\"verilume-workspace\",\"version\":1,\"root\":{:?}}}\n\
+             {{\"path\":\"real/one.txt\",\"size\":4,\"mtime\":{}}}\n",
+            root_s.to_string_lossy(),
+            mtime_secs(&md).unwrap()
+        );
+        fs::write(&index, old).unwrap();
+        let cancel = CancelToken::new();
+        let d = refresh(&index, &RefreshOpts::new(&cancel)).unwrap();
+        assert_eq!(d.findings(), 0);
+        let m = Manifest::open(&index).unwrap();
+        assert_eq!(m.header().version, 3);
+        assert!(!m.header().follow_links);
+        assert_eq!(indexed_paths(&index), vec!["real/one.txt".to_string()]);
+    }
+
+    #[test]
+    fn a_manifest_path_cannot_leave_its_root() {
+        let dir = tempfile::tempdir().unwrap();
+        for (i, path) in ["../outside.txt", "/etc/passwd", "a/../../b.txt"]
+            .into_iter()
+            .enumerate()
+        {
+            let index = dir.path().join(format!("bad{i}.jsonl"));
+            let text = format!(
+                "{{\"format\":\"verilume-workspace\",\"version\":3,\"root\":{:?}}}\n\
+                 {{\"path\":{path:?},\"size\":1}}\n",
+                dir.path().to_string_lossy()
+            );
+            fs::write(&index, text).unwrap();
+            let mut m = Manifest::open(&index).unwrap();
+            let err = m.next_entry().unwrap_err();
+            assert!(
+                err.to_string().contains("leaves the workspace root"),
+                "{path}: {err}"
+            );
+        }
     }
 }

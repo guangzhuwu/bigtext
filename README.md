@@ -185,6 +185,9 @@ scriptable principles.
   files by default (`--max` changes it). The manifest is written atomically, and `.verilume.tmp` files and
   the destination manifest are never indexed. It records each file's modification time to the nanosecond
   (`mtime_ns`) when the filesystem reports one, so a folder you keep editing does not go stale unnoticed.
+  Directory links are not walked by default, and a file link is listed only when it resolves
+  inside the folder; `--follow-links` opts into walking directory links, skipping loops and
+  refusing a directory link that leads outside.
 - **Incremental refresh:** `verilume-cli workspace refresh corpus.workspace.jsonl` updates a manifest in place
   and prints what moved — `added`, `removed`, `changed` — while the rest is counted as `same`. The new manifest
   is built beside the old one and moved over it only when complete, so a cancelled run leaves the old one

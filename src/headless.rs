@@ -291,26 +291,30 @@ COMMAND --help (or -h) prints only that command's part of this help;
         a name says so on stderr, since what it answered is then a part of the
         folder. Exit code 1 when nothing is a copy of anything.
   workspace index DIR --out INDEX [--names '*.jsonl;*.md']
-          [--except 'vendor;node_modules'] [--hidden] [--max N]
+          [--except 'vendor;node_modules'] [--hidden] [--max N] [--follow-links]
         Writes a persistent JSON Lines workspace manifest for DIR: each file's
         relative path, size and modification time. Hidden folders are left out
         unless --hidden; --names and --except use the same masks as grep -r.
         Up to --max files are indexed (1,000,000 by default), and the run says
         when the cap was reached. The manifest is written atomically and .verilume.tmp
-        files are never indexed.
+        files are never indexed. Directory links are not walked unless
+        --follow-links; file links are listed only when they resolve inside DIR.
+        --follow-links follows directory links inside DIR, skipping loops and
+        refusing a link that leads outside DIR.
   workspace refresh INDEX [--root DIR] [--names LIST] [--except LIST]
-          [--hidden] [--max N] [--limit N] [--json]
+          [--hidden] [--max N] [--limit N] [--follow-links] [--json]
         Updates an index in place from the folder it names and prints the paths that
         moved: added (the folder has it, the index does not), removed (the index named
         it and the folder no longer does) and changed (both name it and its size or
         modification time differs). The rest is counted as same and never listed. The
         new index is built beside the old one and moved over it only when it is
         complete, so a cancelled or failing run leaves the index as it was. --names,
-        --except, --hidden and --max mean what they do in index; past a --max cut the
-        paths an index still names are counted over_limit, since the folder holds them.
-        --root rebases the index onto the folder it moved to; a folder that is simply
-        gone is an error rather than a guess. Exit code 0 when nothing moved, 1 when
-        something did, 2 for an error.
+        --except, --hidden, --max and --follow-links mean what they do in index. A
+        manifest written with --follow-links keeps following on later refreshes; past
+        a --max cut the paths an index still names are counted over_limit, since the
+        folder holds them. --root rebases the index onto the folder it moved to; a
+        folder that is simply gone is an error rather than a guess. Exit code 0 when
+        nothing moved, 1 when something did, 2 for an error.
   workspace diff A B [--limit N] [--json]
   workspace diff INDEX [--limit N] [--json]
         Two forms: what index B added, dropped and saw change since index A, or — with
@@ -4406,7 +4410,7 @@ fn cmd_workspace(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> R
 fn workspace_index(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> Res<i32> {
     let a = Args::parse(
         args,
-        &["--hidden"],
+        &["--hidden", "--follow-links"],
         &["-o", "--out", "--names", "--except", "--max"],
     )?;
     let [dir] = &a.rest[..] else {
@@ -4432,8 +4436,13 @@ fn workspace_index(args: &[String], out: &mut dyn Write, err: &mut dyn Write) ->
         max_files: max,
         cancel: &cancel,
     };
-    let summary = crate::workspace::write_index(Path::new(dir), Path::new(dest), &opts)
-        .map_err(|e| Fail(format!("{dir}: {e}")))?;
+    let summary = crate::workspace::write_index_with_links(
+        Path::new(dir),
+        Path::new(dest),
+        &opts,
+        a.flag(&["--follow-links"]),
+    )
+    .map_err(|e| Fail(format!("{dir}: {e}")))?;
     for p in summary.unused_except(&except) {
         let _ = writeln!(
             err,
@@ -4490,7 +4499,7 @@ fn workspace_index(args: &[String], out: &mut dyn Write, err: &mut dyn Write) ->
 fn workspace_refresh(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> Res<i32> {
     let a = Args::parse(
         args,
-        &["--hidden"],
+        &["--hidden", "--follow-links"],
         &["--root", "--names", "--except", "--max", "--limit"],
     )?;
     let [index] = &a.rest[..] else {
@@ -4516,7 +4525,9 @@ fn workspace_refresh(args: &[String], out: &mut dyn Write, err: &mut dyn Write) 
         limit,
         cancel: &cancel,
     };
-    let d = crate::workspace::refresh(Path::new(index), &opts).map_err(|e| Fail(e.to_string()))?;
+    let d =
+        crate::workspace::refresh_with_links(Path::new(index), &opts, a.flag(&["--follow-links"]))
+            .map_err(|e| Fail(e.to_string()))?;
     let subject = format!("{index} with {}", display_path(&d.root));
     print_diff("refresh", &subject, Some(index), &d, limit, out, err)?;
     Ok(if d.findings() > 0 { 1 } else { 0 })
@@ -23447,6 +23458,89 @@ x,-9
         let (_, help, _) = run_args(&["--help"]);
         assert!(help.contains("workspace refresh INDEX"), "{help}");
         assert!(help.contains("workspace diff A B"), "{help}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn workspace_follow_links_is_opt_in_and_refuses_escape() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("corpus");
+        let outside = d.path().join("outside");
+        std::fs::create_dir_all(root.join("real")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(root.join("real/one.txt"), b"one\n").unwrap();
+        std::fs::write(outside.join("secret.txt"), b"secret\n").unwrap();
+        std::os::unix::fs::symlink(root.join("real/one.txt"), root.join("alias.txt")).unwrap();
+        std::os::unix::fs::symlink(outside.join("secret.txt"), root.join("escape.txt")).unwrap();
+        std::os::unix::fs::symlink(root.join("real"), root.join("linked")).unwrap();
+        let index = d.path().join("corpus.jsonl");
+        let (root_s, index_s) = (root.to_str().unwrap(), index.to_str().unwrap());
+
+        let (code, out, err) =
+            run_args(&["workspace", "index", root_s, "--out", index_s, "--json"]);
+        assert_eq!(code, 0, "{err}");
+        let rec: serde_json::Value = serde_json::from_str(out.trim()).unwrap();
+        assert_eq!(rec["files"], 2);
+        let lines: Vec<serde_json::Value> = std::fs::read_to_string(&index)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(lines[0]["version"], 3);
+        assert!(lines[0].get("follow_links").is_none());
+        let paths: Vec<&str> = lines[1..]
+            .iter()
+            .map(|l| l["path"].as_str().unwrap())
+            .collect();
+        assert_eq!(paths, vec!["alias.txt", "real/one.txt"]);
+
+        let (code, out, err) =
+            run_args(&["workspace", "refresh", index_s, "--follow-links", "--json"]);
+        assert_eq!(code, 1, "{err}");
+        let rec: serde_json::Value = serde_json::from_str(out.trim()).unwrap();
+        assert_eq!(rec["added"], 1);
+        assert_eq!(rec["files"], 3);
+        let lines: Vec<serde_json::Value> = std::fs::read_to_string(&index)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(lines[0]["follow_links"], true);
+        let paths: Vec<&str> = lines[1..]
+            .iter()
+            .map(|l| l["path"].as_str().unwrap())
+            .collect();
+        assert_eq!(paths, vec!["alias.txt", "linked/one.txt", "real/one.txt"]);
+
+        let followed = d.path().join("followed.jsonl");
+        let (code, out, err) = run_args(&[
+            "workspace",
+            "index",
+            root_s,
+            "--out",
+            followed.to_str().unwrap(),
+            "--follow-links",
+            "--json",
+        ]);
+        assert_eq!(code, 0, "{err}");
+        let rec: serde_json::Value = serde_json::from_str(out.trim()).unwrap();
+        assert_eq!(rec["files"], 3);
+
+        std::os::unix::fs::symlink(&outside, root.join("out")).unwrap();
+        let refused = d.path().join("refused.jsonl");
+        let (code, _, err) = run_args(&[
+            "workspace",
+            "index",
+            root_s,
+            "--out",
+            refused.to_str().unwrap(),
+            "--follow-links",
+        ]);
+        assert_eq!(code, 2);
+        assert!(err.contains("outside the workspace root"), "{err}");
+        assert!(!refused.exists());
+        let (_, help, _) = run_args(&["--help"]);
+        assert!(help.contains("--follow-links"), "{help}");
     }
 
     /// The audit's whole reason for existing: it says which files in a folder cannot be trusted, and

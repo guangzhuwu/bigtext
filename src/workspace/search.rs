@@ -155,7 +155,7 @@ pub fn search_with_progress(
         ));
     }
     let mut manifest = Manifest::open(index)?;
-    let root = manifest.root();
+    let root = fs::canonicalize(manifest.root()).unwrap_or_else(|_| manifest.root());
     // Reject a broken pattern once, before any worker sees it. The per-file matcher still builds
     // against each file's own codec.
     Matcher::new(query, Codec::utf8())
@@ -364,7 +364,24 @@ pub(crate) fn probe(root: &Path, entry: &Entry, max_file: Option<u64>) -> Probe 
         now: None,
         turn: Turn::Unreadable(why),
     };
-    let md = match fs::metadata(&path) {
+    let resolved = match fs::canonicalize(&path) {
+        Ok(resolved) => resolved,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            return Probe {
+                changed: false,
+                now: None,
+                turn: Turn::Missing,
+            }
+        }
+        Err(e) => return unknown(format!("{}: {e}", path.display())),
+    };
+    if !resolved.starts_with(root) {
+        return unknown(format!(
+            "{}: leads outside the workspace root",
+            path.display()
+        ));
+    }
+    let md = match fs::metadata(&resolved) {
         Ok(md) => md,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             return Probe {
@@ -392,7 +409,7 @@ pub(crate) fn probe(root: &Path, entry: &Entry, max_file: Option<u64>) -> Probe 
     if max_file.is_some_and(|max| now.size > max) {
         return told(Turn::TooLarge);
     }
-    match open_text(&path) {
+    match open_text(&resolved) {
         Ok(None) => told(Turn::Binary),
         Ok(Some(text)) => told(Turn::Text(text)),
         Err(e) => told(Turn::Unreadable(format!("{}: {e}", path.display()))),
@@ -714,5 +731,43 @@ mod tests {
         .err()
         .unwrap();
         assert_eq!(bad.kind(), io::ErrorKind::InvalidInput);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn search_refuses_a_link_that_leads_out_of_the_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("corpus");
+        let outside = dir.path().join("outside.txt");
+        fs::create_dir_all(&root).unwrap();
+        put(&root, "inside.txt", b"needle inside\n");
+        fs::write(&outside, b"needle outside\n").unwrap();
+        let link = root.join("link.txt");
+        std::os::unix::fs::symlink(root.join("inside.txt"), &link).unwrap();
+        let index = dir.path().join("index.jsonl");
+        let opts = IndexOpts {
+            names: &[],
+            except: &[],
+            hidden: false,
+            max_files: None,
+            cancel: &CancelToken::new(),
+        };
+        write_index(&root, &index, &opts).unwrap();
+
+        fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        let o = search(
+            &index,
+            &query("needle"),
+            &SearchOpts::default(),
+            &CancelToken::new(),
+        )
+        .unwrap();
+        assert_eq!(o.hits.len(), 1);
+        assert_eq!(o.hits[0].file, "inside.txt");
+        assert_eq!(o.summary.skipped_unreadable, 1);
+        let d = super::super::diff_disk(&index, 10, &CancelToken::new()).unwrap();
+        assert_eq!(d.unreadable, 1);
+        assert_eq!(d.same, 1);
     }
 }

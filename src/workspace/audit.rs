@@ -433,7 +433,8 @@ fn line_at(text: &TextBuf, at: u64) -> u64 {
 /// the cancel token before the index was empty.
 fn read_index(index: &Path, opts: &AuditOpts) -> io::Result<(PathBuf, Vec<Entry>, bool)> {
     let mut manifest = Manifest::open(index)?;
-    let root = manifest.root();
+    let named = manifest.root();
+    let root = std::fs::canonicalize(&named).unwrap_or(named);
     let mut entries: Vec<Entry> = Vec::new();
     let mut stopped = false;
     while let Some(entry) = manifest.next_entry()? {
@@ -500,6 +501,8 @@ fn audit_entries_with(
     opts: &AuditOpts,
     drift: Option<&DriftIndex>,
 ) -> AuditRun {
+    let root_buf = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let root = root_buf.as_path();
     let look = (entries.len() as u64).min(opts.max) as usize;
     let ledger_paths = drift.map(|d| d.ledgers.clone()).unwrap_or_default();
     let shape_path = opts.shape.map(|s| s.path.clone());

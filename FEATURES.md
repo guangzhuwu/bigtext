@@ -724,11 +724,16 @@ keyboard shortcuts.
   order, with `mtime_ns` too when the filesystem reports a nanosecond, up to 1,000,000 files by default.
   Hidden folders are skipped unless `--hidden`; `--names` and `--except` use the same masks as `grep -r`;
   the manifest is written atomically, skips `.verilume.tmp` files and never indexes the destination manifest
-  itself. `verilume-cli workspace refresh INDEX [--root DIR] [--names LIST] [--except LIST] [--hidden]
-  [--max N] [--limit N] [--json]` updates a manifest in place and prints the paths that moved — `added`,
+  itself. By default a directory link is not walked and a file link is listed only when it resolves
+  inside the folder; a link that leads outside is skipped. `--follow-links` walks directory links
+  inside the folder, skips loops, and refuses a directory link that leads outside.
+  `verilume-cli workspace refresh INDEX [--root DIR] [--names LIST] [--except LIST] [--hidden]
+  [--max N] [--limit N] [--follow-links] [--json]` updates a manifest in place and prints the paths
+  that moved — `added`,
   `removed`, `changed`, with the rest counted `same` — building the new manifest beside the old one and
   replacing it only once complete, so a cancelled or failing run leaves the original as it was; a folder the
-  manifest no longer finds is an error unless `--root` names where it moved. `verilume-cli workspace diff
+  manifest no longer finds is an error unless `--root` names where it moved. A manifest written with
+  `--follow-links` keeps following on later refreshes. `verilume-cli workspace diff
   A B` compares two manifests (what B added, dropped and saw change since A) and `workspace diff INDEX`
   checks one manifest against its folder, where a path with no file there is `missing`; both are read-only,
   open no file, and print the same counts and `rows`. For both commands exit code 0 means the sides agree,

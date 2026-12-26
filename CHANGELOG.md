@@ -10,6 +10,23 @@ Current release notes and downloads live in
 
 ### Added
 
+- **Workspace manifests follow symbolic links only when asked**: manifests are version 3 with an
+  optional `follow_links` header member. Versions 1 and 2 still read, and `workspace refresh`
+  upgrades any manifest it rewrites to version 3 without reporting changes that did not happen,
+  keeping `follow_links` when the old header asked for it. By default a directory link is not
+  walked and a file link is listed only when its target resolves inside the workspace root; a link
+  that leads outside is skipped. `--follow-links` on `workspace index` and `workspace refresh` walks
+  directory links whose targets stay inside the root, skips a link back to an ancestor or to itself
+  so sibling cycles terminate, and refuses a directory link leading outside the root with an error
+  naming that escape; an outside file link is still skipped. Manifest entries are validated on read
+  so a `path` with `..`, an absolute path or a backslash is refused with its line number. Search,
+  audit and diff resolve each path and treat a target outside the root as unreadable, so a link
+  retargeted after indexing cannot be read. FORMATS.md, USAGE.md, FEATURES.md, README.md and a
+  version 3 fixture describe the policy. Red before implementation: the manifest, search, CLI and
+  fixture tests failed on the old walk, version and read path. Reverse mutation: disabling the
+  outside-root refusal fails `follow_links_opt_in_walks_a_folder_link_and_refuses_outside`, and
+  disabling the search confinement fails `search_refuses_a_link_that_leads_out_of_the_root`. Green:
+  full gates pass: lib 1224, bins 368, self-test 494 passed and 49 skipped.
 - **CSV / TSV quote repair**: `verilume-cli csv-fix FILE... [-o OUT | --in-place [--bak]
   [--force] | --dry-run] [--json]` streams a CSV / TSV file and rewrites only fields whose quote
   syntax the format cannot read back — a quote inside an unquoted field, text after a field's

@@ -67,9 +67,11 @@ verilume-cli rename [FILES...] | -r DIR [--names '*.jpg;*.png'] [--except 'vendo
                                                                 the side bar's Rename files… as a batch: the plan answers, --apply writes
 verilume-cli dupes DIR [--min 4KB] [--hidden] [--names '*.jpg;*.png'] [--top N] [--csv] [-o OUT]
                                                                 which files of a folder hold the same bytes
-verilume-cli workspace index DIR --out INDEX [--names '*.jsonl;*.md'] [--except 'vendor;node_modules'] [--hidden] [--max N]
+verilume-cli workspace index DIR --out INDEX [--names '*.jsonl;*.md']
+                                [--except 'vendor;node_modules'] [--hidden] [--max N] [--follow-links]
                                                                 a persistent JSON Lines manifest of a folder's files
-verilume-cli workspace refresh INDEX [--root DIR] [--names LIST] [--except LIST] [--hidden] [--max N] [--limit N] [--json]
+verilume-cli workspace refresh INDEX [--root DIR] [--names LIST] [--except LIST] [--hidden]
+                                [--max N] [--limit N] [--follow-links] [--json]
                                                                 update a manifest in place and print what moved
 verilume-cli workspace diff A B | INDEX [--limit N] [--json]   compare two manifests, or one with its folder
 verilume-cli workspace search INDEX PATTERN [-i] [-w] [-E] [--names LIST] [--except LIST] [--jobs N] [--limit N] [--max-file SIZE] [--json]
@@ -311,7 +313,11 @@ file in deterministic order, with `mtime_ns` when the filesystem reports a nanos
 writes in the same second apart, so a manifest of a folder you are editing does not go stale unnoticed. Hidden folders are skipped unless `--hidden`; `--names` and `--except` use the
 same masks as `grep -r`; the cap is 1,000,000 files by default (`--max` changes it) and a capped run says
 so on stderr. The manifest is written atomically, skips `.verilume.tmp` files and never indexes the
-destination manifest itself. `workspace search INDEX PATTERN [-i] [-w] [-E]` searches the manifest's files
+destination manifest itself. By default a directory link is not walked and a file link is listed
+only when it resolves inside the folder; a link that leaves the folder is skipped.
+`--follow-links` walks directory links inside the folder, skipping loops, and refuses a directory
+link that leads outside. `workspace search INDEX PATTERN [-i] [-w] [-E]` searches the manifest's
+files
 with a fixed worker pool (`--jobs`, default available CPUs at most 16) and prints results in manifest order
 as `file:line:text` or JSON records; `--limit` caps matches (1,000; one file contributes at most that
 many) and `--max-file SIZE` skips larger files. Missing, binary, unreadable, over-limit and
@@ -319,7 +325,9 @@ changed-since-index files are counted on stderr; exit code 0 means a match, 1 no
 `workspace refresh INDEX [--root DIR]` updates a manifest in place and prints the paths that moved: `added`,
 `removed` and `changed`, with everything else counted as `same`. It builds the new manifest beside the old one
 and moves it over the original only when it is complete, so a cancelled or failing run leaves the manifest as it
-was; `--names`, `--except`, `--hidden` and `--max` mean what they mean in `index`, and past a `--max` cut the paths
+was; `--names`, `--except`, `--hidden`, `--max` and `--follow-links` mean what they mean in `index`,
+and a manifest built with `--follow-links` keeps following on later refreshes. Past a `--max` cut
+the paths
 an index still names are `over_limit` rather than `removed`, because the folder does hold them. A folder that is
 gone is an error: `--root DIR` is how you say the folder moved.
 `workspace diff A B` compares two manifests (what B added, dropped and saw change since A), and `workspace diff
@@ -812,7 +820,8 @@ working until 2.0:
 - the exit codes above;
 - CSV headers and the order of their columns, and the fields of JSON records (including the manifest
   header and `{path, size, mtime}` records written by `workspace index` (`mtime_ns` when the filesystem
-  reports one, and a manifest of version 1 or 2 is read by either build);
+  reports one, and manifests of versions 1, 2 and 3 are read by either build; version 3 adds the
+  optional `follow_links` header member);
 - the `status` words and the `rows` fields of `workspace refresh`, `workspace diff` and `workspace audit`;
 - that a file written with `-o` keeps the input's encoding and line breaks.
 
