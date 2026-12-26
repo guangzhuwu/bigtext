@@ -99,14 +99,15 @@ pub fn keydiff_batch_finding_record(first: &Path, second: &Path, f: &Finding) ->
     rec
 }
 
-/// The closing `keydiff --json` record: what the comparison counted and how many records held by
-/// more than one key were matched in step.
+/// The closing `keydiff --json` record: what the comparison counted, how many records a patch holds
+/// and where it was written.
 pub fn keydiff_total_record(
     first: &Path,
     second: &Path,
     key: &[String],
     stats: &Stats,
     patched: Option<usize>,
+    patch_file: Option<&Path>,
 ) -> Value {
     let pairs = |a: u64, b: u64| json!({"before": a, "after": b});
     json!({
@@ -125,6 +126,7 @@ pub fn keydiff_total_record(
         "without_key": pairs(stats.keyless_before, stats.keyless_after),
         "gained_nulls": stats.gained_nulls,
         "patched": patched,
+        "patch_file": patch_file.map(display_path),
         "findings": stats.findings(),
     })
 }
@@ -229,10 +231,22 @@ mod tests {
             &key,
             &stats,
             None,
+            None,
         );
         assert_eq!(v["keyed_on"], json!(["id", "kind"]));
         assert_eq!(v["patched"], Value::Null);
+        assert_eq!(v["patch_file"], Value::Null);
         assert_eq!(v["records"], json!({"before": 3, "after": 2}));
         assert_eq!(v["findings"], 1);
+        let cut = keydiff_total_record(
+            Path::new("a.jsonl"),
+            Path::new("b.jsonl"),
+            &key,
+            &stats,
+            Some(1),
+            Some(Path::new("patches/a.patch.jsonl")),
+        );
+        assert_eq!(cut["patched"], 1);
+        assert_eq!(cut["patch_file"], "patches/a.patch.jsonl");
     }
 }

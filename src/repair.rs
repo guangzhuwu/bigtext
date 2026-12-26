@@ -1486,7 +1486,7 @@ pub(crate) fn patch_stem(named: &Path) -> String {
 /// gives `e.patch.jsonl`. A records file kept packed gives a plain patch rather than a file whose name
 /// promises a container it does not hold, and two records files of one name in two folders are two
 /// records files, so the second gets `-2` instead of writing over the first.
-fn patch_name(named: &Path, used: &mut std::collections::HashSet<String>) -> String {
+pub(crate) fn patch_name(named: &Path, used: &mut std::collections::HashSet<String>) -> String {
     let stem = patch_stem(named);
     let mut name = format!("{stem}.patch.jsonl");
     let mut k = 2;

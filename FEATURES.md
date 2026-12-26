@@ -1543,7 +1543,16 @@ keyboard shortcuts.
   report names the file and the reference, work files are skipped, a file that cannot be read is
   named while the rest continue, and closing counts on stderr give the files and total findings;
   `--json` writes each finding naming both files and then that pair's total record. `--patch` and
-  `-o` write one pair's output, so a batch refuses them, and the exit code is 2 when a file failed.
+  `-o` write one pair's output, so a batch refuses them. With `--patch-dir DIR`, a batch writes one
+  merge patch per changed file, named as `repair --patch-dir` reads (`<name>.patch.jsonl`, a
+  repeated name numbered) that turns that file back to `BEFORE` — a field the reference lacked
+  written as `null` for `--merge-patch` to take away — whole through a temporary file, only
+  where a record changed, and refused over an existing patch unless `--force`; records that came
+  or went are counted as beyond a patch, the closing lines name the patches and print the
+  `repair` command with `--key` and `--merge-patch` where they belong, and the total JSON record
+  names `patch_file` beside `patched`. A single pair writes its patch with `--patch OUT` and
+  refuses `--patch-dir`.
+  The exit code is 2 when a file failed.
 - **Compare JSON with…** (File): two JSON files compared by structure, key order and formatting
   ignored (`verilume-cli jsondiff`).
 - **Tables find their header**: Excel's `sep=;` line, comment and title lines before the table

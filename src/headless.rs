@@ -181,7 +181,7 @@ COMMAND --help (or -h) prints only that command's part of this help;
         same, 1 when they differ.
   keydiff BEFORE AFTER [--key F[,F...]] [--all-findings] [--patch OUT] [-o OUT]
   keydiff --against BEFORE FILE... [-r DIR [--names PAT] [--except PAT]]
-          [--key F[,F...]] [--all-findings]
+          [--key F[,F...]] [--all-findings] [--patch-dir DIR [--force]]
         Two JSON Lines files compared by the field their records are keyed on
         (`id`, or a comma list of them), whatever the order of the records and
         of the fields inside one: which records were corrected and which field
@@ -201,6 +201,16 @@ COMMAND --help (or -h) prints only that command's part of this help;
         and closing counts on stderr give the files and total findings. --json
         writes each finding naming both files and then that pair's total
         record. A batch refuses --patch and -o, which write one pair's output.
+        --patch-dir DIR writes one merge patch for each file whose records
+        changed, named for the file as `repair --patch-dir` reads a folder back
+        (<name>.patch.jsonl), and takes the file back to BEFORE; a record that
+        came or went is beyond a patch and is said. An existing patch is refused
+        unless --force, and the closing lines count the patches and print the
+        command that puts the files back with the run's key and --merge-patch
+        where a patch takes a field out. The pair's total JSON record names its
+        patch_file beside patched. A single BEFORE AFTER names its patch with
+        --patch OUT and refuses --patch-dir; --force belongs to --patch-dir and
+        is refused without it.
         Exit code 0 when the records agree, 1 when one differs, 2 for an error.
   csv FILE cut COLS | drop COLS | sort --by COL [--desc] | where COND... |
            stats COL | group COL [--sum COL] | replace COL PATTERN REPLACEMENT
@@ -7880,33 +7890,118 @@ struct KeydiffPair<'a> {
     all: bool,
     as_json: bool,
     many: bool,
-    patch: Option<&'a Path>,
+}
+
+/// Where a pair's patch is to go: the one file `--patch OUT` names, which turns the first file
+/// into the second; or the folder `--patch-dir` cuts into, where each patch turns a file back into
+/// the reference so `repair --patch-dir` applies it to that file.
+enum KeydiffCut<'a> {
+    Forward(&'a Path),
+    Back(KeydiffBack<'a>),
+}
+
+/// The folder a `--patch-dir` batch writes into, the names already handed out so two files of one
+/// name get separate patches, and whether an existing patch may be written over.
+struct KeydiffBack<'a> {
+    dir: &'a Path,
+    used: &'a mut std::collections::HashSet<String>,
+    force: bool,
+}
+
+/// A merge patch being cut into the folder: written beside its name as it is made, and moved into
+/// place only once whole, because a patch cut short corrects some of the records and reads as the
+/// whole of them.
+struct BackPatch {
+    at: PathBuf,
+    temp: PathBuf,
+    file: io::BufWriter<crate::decompress::SpaceGuard<std::fs::File>>,
+}
+
+/// What one pair's report leaves behind: its counts and the patch it wrote, if any.
+struct KeydiffDone {
+    stats: crate::keydiff::Stats,
+    at: Option<PathBuf>,
+    patched: usize,
+    /// Fields the patch takes out with a null, which `repair --merge-patch` reads.
+    nulls: usize,
+}
+
+/// Opens the patch of one file in the folder under the name `repair --patch-dir` reads back.
+fn back_patch_open(
+    dir: &Path,
+    target: &Path,
+    used: &mut std::collections::HashSet<String>,
+    force: bool,
+) -> Result<BackPatch, String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("“{}”: {e}", display_path(dir)))?;
+    let at = dir.join(crate::repair::patch_name(target, used));
+    if at.exists() && !force {
+        return Err(format!(
+            "“{}” is already there, which --force writes over",
+            display_path(&at)
+        ));
+    }
+    let temp = crate::save::temp_path_for(&at);
+    let file = crate::save::create_temp(&temp, &at)
+        .map_err(|e| format!("creating “{}”: {e}", display_path(&at)))?;
+    let file = io::BufWriter::new(crate::decompress::guarded(&temp, file));
+    Ok(BackPatch { at, temp, file })
+}
+
+/// Moves a whole patch into place under its name, removing the temp on every path.
+fn back_patch_finish(p: BackPatch) -> Result<PathBuf, String> {
+    let BackPatch { at, temp, mut file } = p;
+    let shown = display_path(&at);
+    let wrote = (|| -> Result<(), String> {
+        file.flush()
+            .map_err(|e| format!("writing “{shown}”: {e}"))?;
+        let guard = file
+            .into_inner()
+            .map_err(|e| format!("writing “{shown}”: {}", e.into_error()))?;
+        let synced = guard.inner().sync_all();
+        drop(guard);
+        synced.map_err(|e| format!("writing “{shown}”: {e}"))?;
+        Ok(())
+    })();
+    let moved = wrote.and_then(|()| crate::save::finalize(&temp, &at, false));
+    let _ = std::fs::remove_file(&temp);
+    moved.map_err(|e| format!("writing “{shown}”: {e}"))?;
+    Ok(at)
 }
 
 /// Compares one pair of JSON Lines files by `key` and reports it on `w`: the records either side
-/// holds and what became of each. `pair.patch` writes the merge patch for the pair, and
-/// `pair.many` names the file and reference as a report standing on its own in a batch does.
+/// holds and what became of each. `cut` writes a merge patch: `Forward` turns the first file into
+/// the second, `Back` turns the second back into the first under a name in the folder.
 fn keydiff_report<W: Write + ?Sized>(
     w: &mut W,
     ta: &TextBuf,
     tb: &TextBuf,
     pair: &KeydiffPair,
-) -> Res<crate::keydiff::Stats> {
+    cut: Option<KeydiffCut<'_>>,
+) -> Res<KeydiffDone> {
     let paths = pair.paths;
     let (pa, pb) = paths;
-    let (key, all, as_json, many, patch) =
-        (pair.key, pair.all, pair.as_json, pair.many, pair.patch);
-    let mut file = match patch {
+    let (key, all, as_json, many) = (pair.key, pair.all, pair.as_json, pair.many);
+    let patch_active = cut.is_some();
+    let (forward_at, mut back) = match cut {
+        Some(KeydiffCut::Forward(at)) => (Some(at), None),
+        Some(KeydiffCut::Back(b)) => (None, Some(b)),
+        None => (None, None),
+    };
+    let back_mode = back.is_some();
+    let mut direct = match forward_at {
         Some(p) => Some(
             crate::decompress::create_guarded(p, 1 << 20)
                 .map_err(|e| Fail(format!("{}: {e}", display_path(p))))?,
         ),
         None => None,
     };
+    let mut staged: Option<BackPatch> = None;
     let mut patched = 0usize;
+    let mut nulls = 0usize;
     // A patch the volume refused is not a patch, and the count of records it claims to hold would
     // otherwise be the only evidence of lines nobody has.
-    let mut patch_failed: Option<std::io::Error> = None;
+    let mut patch_failed: Option<String> = None;
     // The findings wait for the counts they came out of, which are only known once both files have
     // been read, and stand above them in the report.
     let mut listed: Vec<String> = Vec::new();
@@ -7917,7 +8012,7 @@ fn keydiff_report<W: Write + ?Sized>(
         crate::keydiff::Status::Removed => 2,
         crate::keydiff::Status::Added => 3,
     };
-    let r = (|| -> Res<crate::keydiff::Stats> {
+    let r = (|| -> Res<KeydiffDone> {
         let Some(stats) =
             crate::keydiff::compare(ta, tb, paths, key, all, &CancelToken::new(), |f| {
                 let k = kind(f.status);
@@ -7932,14 +8027,53 @@ fn keydiff_report<W: Write + ?Sized>(
                     shown[k] += 1;
                     listed.push(said(&f));
                 }
-                let line = f.merge_patch();
-                if !line.is_empty() {
-                    if let Some(p) = file.as_mut() {
-                        match writeln!(p, "{line}") {
-                            Ok(()) => patched += 1,
-                            Err(e) => {
-                                patch_failed.get_or_insert(e);
+                if patch_active {
+                    let line = if back_mode {
+                        f.restore_patch()
+                    } else {
+                        f.merge_patch()
+                    };
+                    if !line.is_empty() && patch_failed.is_none() {
+                        let mut wrote = false;
+                        if let Some(p) = direct.as_mut() {
+                            match writeln!(p, "{line}") {
+                                Ok(()) => wrote = true,
+                                Err(e) => {
+                                    if let Some(at) = forward_at {
+                                        patch_failed = Some(format!("{}: {e}", display_path(at)));
+                                    }
+                                }
                             }
+                        } else if let Some(b) = back.as_mut() {
+                            if staged.is_none() {
+                                match back_patch_open(b.dir, pb, b.used, b.force) {
+                                    Ok(p) => staged = Some(p),
+                                    Err(e) => patch_failed = Some(e),
+                                }
+                            }
+                            if let Some(p) = staged.as_mut() {
+                                match writeln!(p.file, "{line}") {
+                                    Ok(()) => wrote = true,
+                                    Err(e) => {
+                                        let shown = display_path(&p.at);
+                                        patch_failed = Some(format!("writing “{shown}”: {e}"));
+                                    }
+                                }
+                            }
+                        }
+                        if wrote {
+                            patched += 1;
+                            nulls += f
+                                .fields
+                                .iter()
+                                .filter(|(_, was, now)| {
+                                    if back_mode {
+                                        was.is_empty()
+                                    } else {
+                                        now.is_empty()
+                                    }
+                                })
+                                .count();
                         }
                     }
                 }
@@ -7948,14 +8082,23 @@ fn keydiff_report<W: Write + ?Sized>(
         else {
             return fail("cancelled");
         };
-        if let Some(p) = patch {
-            if let Some(f) = file.as_mut() {
+        if let Some(p) = forward_at {
+            if let Some(f) = direct.as_mut() {
                 f.flush()
                     .map_err(|e| Fail(format!("{}: {e}", display_path(p))))?;
             }
+            if let Some(m) = patch_failed.take() {
+                return fail(m);
+            }
         }
-        if let (Some(p), Some(e)) = (patch, patch_failed) {
-            return fail(format!("{}: {e}", display_path(p)));
+        let mut at: Option<PathBuf> = forward_at.map(Path::to_path_buf);
+        if back_mode {
+            if let Some(m) = patch_failed.take() {
+                return fail(m);
+            }
+            if let Some(p) = staged.take() {
+                at = Some(back_patch_finish(p).map_err(Fail)?);
+            }
         }
         if stats.records_before + stats.records_after == 0 {
             return fail(
@@ -7978,10 +8121,16 @@ fn keydiff_report<W: Write + ?Sized>(
                     pb,
                     key,
                     &stats,
-                    patch.map(|_| patched),
+                    patch_active.then_some(patched),
+                    at.as_deref(),
                 )
             )?;
-            return Ok(stats);
+            return Ok(KeydiffDone {
+                stats,
+                at,
+                patched,
+                nulls,
+            });
         }
         if many {
             writeln!(w, "file: {}", display_path(pb))?;
@@ -8061,10 +8210,15 @@ fn keydiff_report<W: Write + ?Sized>(
                 writeln!(w, "warning: {x}")?;
             }
         }
-        if let Some(p) = patch {
+        if let Some(p) = at.as_deref() {
+            let back = if back_mode {
+                " (takes the file back to BEFORE)"
+            } else {
+                ""
+            };
             writeln!(
                 w,
-                "patch: {patched} record{} to {}",
+                "patch: {patched} record{} to {}{back}",
                 if patched == 1 { "" } else { "s" },
                 display_path(p)
             )?;
@@ -8084,13 +8238,22 @@ fn keydiff_report<W: Write + ?Sized>(
                 "the records agree: every key of the first file is in the second holding the same fields."
             )?;
         }
-        Ok(stats)
+        Ok(KeydiffDone {
+            stats,
+            at,
+            patched,
+            nulls,
+        })
     })();
     if r.is_err() {
         // A patch cut short corrects some of the records and reads as the whole of them.
-        drop(file.take());
-        if let Some(p) = patch {
+        drop(direct.take());
+        if let Some(p) = forward_at {
             let _ = std::fs::remove_file(p);
+        }
+        if let Some(p) = staged.take() {
+            drop(p.file);
+            let _ = std::fs::remove_file(&p.temp);
         }
     }
     r
@@ -8120,11 +8283,16 @@ fn keydiff_one(args: &[String], out: &mut dyn Write) -> Res<i32> {
         all,
         as_json,
         many: false,
-        patch: patch.as_deref(),
     };
-    let mut stats = None;
+    let mut done = None;
     let r = with_output(a.opt(&["-o", "--output"]), out, |w| {
-        stats = Some(keydiff_report(w, &ta, &tb, &pair)?);
+        done = Some(keydiff_report(
+            w,
+            &ta,
+            &tb,
+            &pair,
+            patch.as_deref().map(KeydiffCut::Forward),
+        )?);
         Ok(())
     });
     if r.is_err() {
@@ -8133,21 +8301,23 @@ fn keydiff_one(args: &[String], out: &mut dyn Write) -> Res<i32> {
         }
     }
     r?;
-    Ok((stats.unwrap().findings() > 0) as i32)
+    Ok((done.unwrap().stats.findings() > 0) as i32)
 }
 
 /// Compares JSON Lines records by key: two files as they are, or with `--against BEFORE`,
 /// every FILE or every file `-r DIR` reaches against one reference. A batch prints each
 /// comparison in turn, skips Verilume work files, names a failed file while the rest
 /// continue, and closes with the file and finding totals on stderr. A run that writes one
-/// patch or output takes BEFORE AFTER only.
+/// patch or output takes BEFORE AFTER only. A batch given `--patch-dir DIR` cuts one merge
+/// patch per changed file that takes it back to BEFORE, named for `repair --patch-dir`.
 fn cmd_keydiff(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> Res<i32> {
     let a = Args::parse(
         args,
-        &["--all-findings"],
+        &["--all-findings", "--force"],
         &[
             "--key",
             "--patch",
+            "--patch-dir",
             "-o",
             "--output",
             "--against",
@@ -8164,7 +8334,15 @@ fn cmd_keydiff(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> Res
         return fail("--names and --except go with -r DIR");
     }
     let against = a.opt(&["--against"]);
+    let patch_dir_arg = a.opt(&["--patch-dir"]);
+    let force = a.flag(&["--force"]);
     if against.is_none() && recursive.is_none() {
+        if patch_dir_arg.is_some() {
+            return fail("--patch-dir writes one patch per file: give --against BEFORE FILE...");
+        }
+        if force {
+            return fail("--force writes over patches in --patch-dir: add --patch-dir DIR");
+        }
         return keydiff_one(args, out);
     }
     let Some(reference) = against.map(Path::new) else {
@@ -8176,6 +8354,14 @@ fn cmd_keydiff(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> Res
     if a.opt(&["-o", "--output"]).is_some() {
         return fail("-o OUT writes one comparison: give BEFORE AFTER instead of a batch");
     }
+    if force && patch_dir_arg.is_none() {
+        return fail("--force writes over patches in --patch-dir: add --patch-dir DIR");
+    }
+    let cut_dir = match patch_dir_arg {
+        Some("") => return fail("--patch-dir needs a folder to write the patches into"),
+        Some(dir) => Some(PathBuf::from(dir)),
+        None => None,
+    };
     let files = file_list(&a.rest, recursive, names, except, err)?;
     if files.is_empty() {
         return fail(match recursive {
@@ -8189,6 +8375,11 @@ fn cmd_keydiff(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> Res
     let as_json = json();
     let (tref, _) = open(reference)?;
     let (mut clean, mut dirty, mut skipped, mut failed, mut listed) = (0u64, 0, 0, 0, 0u64);
+    let mut used = std::collections::HashSet::new();
+    let mut patch_files = 0u64;
+    let mut patch_records = 0u64;
+    let mut patch_nulls = 0u64;
+    let mut unpatched = 0u64;
     for path in &files {
         if crate::replace_files::ours(path) {
             skipped += 1;
@@ -8208,16 +8399,28 @@ fn cmd_keydiff(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> Res
             all,
             as_json,
             many: true,
-            patch: None,
         };
-        match keydiff_report(out, &tref, &tfile, &pair) {
-            Ok(stats) => {
-                let found = stats.findings();
+        let cut = cut_dir.as_deref().map(|dir| {
+            KeydiffCut::Back(KeydiffBack {
+                dir,
+                used: &mut used,
+                force,
+            })
+        });
+        match keydiff_report(out, &tref, &tfile, &pair, cut) {
+            Ok(done) => {
+                let found = done.stats.findings();
                 if found == 0 {
                     clean += 1;
                 } else {
                     dirty += 1;
                     listed += found;
+                }
+                unpatched += done.stats.removed + done.stats.added;
+                if done.at.is_some() {
+                    patch_files += 1;
+                    patch_records += done.patched as u64;
+                    patch_nulls += done.nulls as u64;
                 }
             }
             Err(Fail(m)) => {
@@ -8238,6 +8441,52 @@ fn cmd_keydiff(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> Res
         files.len()
     )?;
     writeln!(err, "findings: {listed}")?;
+    if let Some(dir) = &cut_dir {
+        let shown = display_path(dir);
+        if patch_files > 0 || unpatched > 0 {
+            if patch_files > 0 {
+                writeln!(
+                    err,
+                    "patches: {} {}, {} {} in {shown}",
+                    patch_files,
+                    if patch_files == 1 { "file" } else { "files" },
+                    patch_records,
+                    if patch_records == 1 {
+                        "record"
+                    } else {
+                        "records"
+                    }
+                )?;
+            } else {
+                writeln!(err, "patches: none written in {shown}")?;
+            }
+            if unpatched > 0 {
+                writeln!(
+                    err,
+                    "  {} record{} came or went, which a patch does not say",
+                    unpatched,
+                    if unpatched == 1 { "" } else { "s" }
+                )?;
+            }
+            if patch_files > 0 {
+                let keyed = if key.len() != 1 || key[0] != crate::repair::DEFAULT_KEY {
+                    format!(" --key {}", key.join(","))
+                } else {
+                    String::new()
+                };
+                let merge = if patch_nulls > 0 {
+                    " --merge-patch"
+                } else {
+                    ""
+                };
+                writeln!(
+                    err,
+                    "  put them back with: verilume-cli repair TARGET... --patch-dir \
+                     {shown}{keyed}{merge} --in-place"
+                )?;
+            }
+        }
+    }
     Ok(if failed > 0 {
         2
     } else if listed > 0 {
@@ -12383,6 +12632,306 @@ mod tests {
         let (code, out, err) = run_args(&["keydiff", "--against", &missing, &clean]);
         assert_eq!((code, out.as_str()), (2, ""), "{err}");
         assert!(err.contains(&display_path(Path::new(&missing))), "{err}");
+    }
+
+    #[test]
+    fn keydiff_patch_dir_cuts_patches_that_put_a_folder_back() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("corpus");
+        std::fs::create_dir_all(&dir).unwrap();
+        let reference = file(
+            &d,
+            "ref.jsonl",
+            b"{\"id\":1,\"answer\":5,\"note\":\"x\"}\n{\"id\":2,\"answer\":7}\n{\"id\":3}\n",
+        );
+        let changed = file(
+            &d,
+            "corpus/changed.jsonl",
+            b"{\"id\":1,\"answer\":6,\"src\":\"exam\"}\n{\"id\":2,\"answer\":7}\n{\"id\":3}\n",
+        );
+        let clean = file(
+            &d,
+            "corpus/clean.jsonl",
+            b"{\"id\":3}\n{\"id\":2,\"answer\":7}\n{\"id\":1,\"answer\":5,\"note\":\"x\"}\n",
+        );
+        let _ = file(
+            &d,
+            "corpus/gone.jsonl",
+            b"{\"id\":1,\"answer\":5,\"note\":\"x\"}\n{\"id\":2,\"answer\":7}\n",
+        );
+        let patches = d.path().join("patches");
+        let dir_s = dir.to_string_lossy().into_owned();
+        let patches_s = patches.to_string_lossy().into_owned();
+        let (code, out, err) = run_args(&[
+            "keydiff",
+            "-r",
+            &dir_s,
+            "--against",
+            &reference,
+            "--patch-dir",
+            &patches_s,
+        ]);
+        assert_eq!(code, 1, "{err}");
+        let changed_s = display_path(Path::new(&changed));
+        let patch_at = patches.join("changed.patch.jsonl");
+        let patch_s = display_path(&patch_at);
+        assert!(
+            out.contains(&format!(
+                concat!(
+                    "changed  {{\"id\":1}}  answer: 5 → 6; note: \"x\" → (none); \
+                     src: (none) → \"exam\"\n",
+                    "patch: 1 record to {} (takes the file back to BEFORE)\n"
+                ),
+                patch_s
+            )),
+            "{out}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&patch_at).unwrap(),
+            "{\"id\":1,\"answer\":5,\"note\":\"x\",\"src\":null}\n"
+        );
+        assert!(!patches.join("clean.patch.jsonl").exists());
+        assert!(!patches.join("gone.patch.jsonl").exists());
+        assert_eq!(
+            std::fs::read(&changed).unwrap(),
+            b"{\"id\":1,\"answer\":6,\"src\":\"exam\"}\n{\"id\":2,\"answer\":7}\n{\"id\":3}\n"
+        );
+        assert_eq!(
+            err,
+            format!(
+                "files: 3 (clean 1, findings 2, skipped 0, failed 0)\n\
+                 findings: 2\n\
+                 patches: 1 file, 1 record in {patches_s}\n\
+                 \x20 1 record came or went, which a patch does not say\n\
+                 \x20 put them back with: verilume-cli repair TARGET... --patch-dir {patches_s} \
+                 --merge-patch --in-place\n"
+            )
+        );
+        // The same answer, as records a script reads: each total names the patch it wrote, or null.
+        let json_patches = d.path().join("json-patches");
+        let json_patches_s = json_patches.to_string_lossy().into_owned();
+        let (code, out, err) = run_args(&[
+            "keydiff",
+            "-r",
+            &dir_s,
+            "--against",
+            &reference,
+            "--patch-dir",
+            &json_patches_s,
+            "--json",
+        ]);
+        assert_eq!(code, 1, "{err}");
+        let recs: Vec<serde_json::Value> = out
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert!(recs.iter().any(|r| {
+            r["status"] == "total"
+                && r["second"] == serde_json::json!(changed_s)
+                && r["patched"] == 1
+                && r["patch_file"]
+                    == serde_json::json!(display_path(&json_patches.join("changed.patch.jsonl")))
+        }));
+        let clean_s = display_path(Path::new(&clean));
+        assert!(recs.iter().any(|r| {
+            r["status"] == "total"
+                && r["second"] == serde_json::json!(clean_s)
+                && r["patched"] == 0
+                && r["patch_file"].is_null()
+        }));
+        assert_eq!(
+            std::fs::read_to_string(json_patches.join("changed.patch.jsonl")).unwrap(),
+            "{\"id\":1,\"answer\":5,\"note\":\"x\",\"src\":null}\n"
+        );
+        // The folder of patches is what repair --patch-dir reads: applying it closes the round.
+        let (code, _, err) = run_args(&[
+            "repair",
+            &changed,
+            "--patch-dir",
+            &patches_s,
+            "--merge-patch",
+            "--in-place",
+        ]);
+        assert_eq!(code, 0, "{err}");
+        let (code, out, _) = run_args(&["keydiff", &reference, &changed]);
+        assert_eq!(code, 0, "{out}");
+        assert!(out.contains("the records agree"), "{out}");
+    }
+
+    #[test]
+    fn keydiff_patch_dir_writes_over_a_patch_only_when_told() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("corpus");
+        std::fs::create_dir_all(&dir).unwrap();
+        let reference = file(&d, "ref.jsonl", b"{\"id\":1,\"answer\":5}\n");
+        let changed = file(&d, "corpus/a.jsonl", b"{\"id\":1,\"answer\":6}\n");
+        let patches = d.path().join("patches");
+        std::fs::create_dir_all(&patches).unwrap();
+        let existing = patches.join("a.patch.jsonl");
+        std::fs::write(&existing, b"OLD\n").unwrap();
+        let dir_s = dir.to_string_lossy().into_owned();
+        let patches_s = patches.to_string_lossy().into_owned();
+        let (code, out, err) = run_args(&[
+            "keydiff",
+            "-r",
+            &dir_s,
+            "--against",
+            &reference,
+            "--patch-dir",
+            &patches_s,
+        ]);
+        assert_eq!((code, out.as_str()), (2, ""), "{err}");
+        let existing_s = display_path(&existing);
+        assert!(
+            err.contains(&format!(
+                "{}: “{existing_s}” is already there, which --force writes over",
+                display_path(Path::new(&changed))
+            )),
+            "{err}"
+        );
+        assert!(
+            err.ends_with("files: 1 (clean 0, findings 0, skipped 0, failed 1)\nfindings: 0\n"),
+            "{err}"
+        );
+        assert_eq!(std::fs::read(&existing).unwrap(), b"OLD\n");
+        let (code, out, err) = run_args(&[
+            "keydiff",
+            "-r",
+            &dir_s,
+            "--against",
+            &reference,
+            "--patch-dir",
+            &patches_s,
+            "--force",
+        ]);
+        assert_eq!(code, 1, "{err}");
+        assert!(
+            out.contains(&format!(
+                "patch: 1 record to {existing_s} (takes the file back to BEFORE)"
+            )),
+            "{out}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&existing).unwrap(),
+            "{\"id\":1,\"answer\":5}\n"
+        );
+        // The folder option is the batch's: a single pair has one patch file to name.
+        let (code, out, err) =
+            run_args(&["keydiff", &reference, &changed, "--patch-dir", &patches_s]);
+        assert_eq!((code, out.as_str()), (2, ""), "{err}");
+        assert!(err.contains("--against"), "{err}");
+        // --force has nothing to write over without --patch-dir, and --patch-dir needs a name.
+        let (code, _, err) =
+            run_args(&["keydiff", "-r", &dir_s, "--against", &reference, "--force"]);
+        assert_eq!(code, 2, "{err}");
+        assert!(err.contains("--patch-dir"), "{err}");
+        let (code, _, err) = run_args(&[
+            "keydiff",
+            "-r",
+            &dir_s,
+            "--against",
+            &reference,
+            "--patch-dir",
+            "",
+        ]);
+        assert_eq!(code, 2, "{err}");
+        assert!(err.contains("needs a folder"), "{err}");
+    }
+
+    #[test]
+    fn keydiff_patch_dir_names_two_files_alike_and_carries_the_key() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("corpus")).unwrap();
+        let reference = file(
+            &d,
+            "ref.jsonl",
+            b"{\"id\":1,\"src\":\"x\",\"q\":\"a\"}\n{\"id\":1,\"src\":\"y\",\"q\":\"b\"}\n",
+        );
+        let changed = file(
+            &d,
+            "corpus/t.jsonl",
+            b"{\"id\":1,\"src\":\"x\",\"q\":\"A\"}\n{\"id\":1,\"src\":\"y\",\"q\":\"b\"}\n",
+        );
+        let dir_s = d.path().join("corpus").to_string_lossy().into_owned();
+        let patches = d.path().join("patches");
+        let patches_s = patches.to_string_lossy().into_owned();
+        let (code, _, err) = run_args(&[
+            "keydiff",
+            "-r",
+            &dir_s,
+            "--against",
+            &reference,
+            "--key",
+            "id,src",
+            "--patch-dir",
+            &patches_s,
+        ]);
+        assert_eq!(code, 1, "{err}");
+        assert_eq!(
+            std::fs::read_to_string(patches.join("t.patch.jsonl")).unwrap(),
+            "{\"id\":1,\"src\":\"x\",\"q\":\"a\"}\n"
+        );
+        assert!(
+            err.ends_with(&format!(
+                "patches: 1 file, 1 record in {patches_s}\n\
+                 \x20 put them back with: verilume-cli repair TARGET... --patch-dir {patches_s} \
+                 --key id,src --in-place\n"
+            )),
+            "{err}"
+        );
+        let (code, _, err) = run_args(&[
+            "repair",
+            &changed,
+            "--patch-dir",
+            &patches_s,
+            "--key",
+            "id,src",
+            "--in-place",
+        ]);
+        assert_eq!(code, 0, "{err}");
+        let (code, out, _) = run_args(&["keydiff", &reference, &changed, "--key", "id,src"]);
+        assert_eq!(code, 0, "{out}");
+        assert!(out.contains("the records agree"), "{out}");
+        // Two files of one name get separate patches, neither writing over the other.
+        let both = d.path().join("both");
+        std::fs::create_dir_all(both.join("one")).unwrap();
+        std::fs::create_dir_all(both.join("two")).unwrap();
+        let _ = file(
+            &d,
+            "both/one/a.jsonl",
+            b"{\"id\":1,\"src\":\"x\",\"q\":\"L\"}\n",
+        );
+        let _ = file(
+            &d,
+            "both/two/a.jsonl",
+            b"{\"id\":1,\"src\":\"x\",\"q\":\"R\"}\n",
+        );
+        let both_s = both.to_string_lossy().into_owned();
+        let cut = d.path().join("cut");
+        let cut_s = cut.to_string_lossy().into_owned();
+        let (code, _, err) = run_args(&[
+            "keydiff",
+            "-r",
+            &both_s,
+            "--against",
+            &reference,
+            "--names",
+            "*.jsonl",
+            "--key",
+            "id,src",
+            "--patch-dir",
+            &cut_s,
+        ]);
+        assert_eq!(code, 1, "{err}");
+        assert_eq!(
+            std::fs::read_to_string(cut.join("a.patch.jsonl")).unwrap(),
+            "{\"id\":1,\"src\":\"x\",\"q\":\"a\"}\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(cut.join("a.patch-2.jsonl")).unwrap(),
+            "{\"id\":1,\"src\":\"x\",\"q\":\"a\"}\n"
+        );
+        assert!(err.contains("patches: 2 files, 2 records in "), "{err}");
     }
 
     #[test]

@@ -439,6 +439,7 @@ pub(crate) fn check_json_findings(
                 keys,
                 &stats,
                 None,
+                None,
             ));
             key_json = records;
         }

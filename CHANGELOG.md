@@ -61,8 +61,12 @@ Current release notes and downloads live in
   files are skipped, a file that cannot be read is named while the rest continue, and closing
   counts on stderr give the clean, finding, skipped and failed files and the total findings;
   `--json` writes each finding naming both files and then that pair's total record. `--patch` and
-  `-o` write one pair's output, so a batch refuses them, and the exit code is 2 when a file failed,
-  1 when any record differs and 0 otherwise.
+  `-o` write one pair's output, so a batch refuses them. `--patch-dir DIR [--force]` writes one
+  merge patch per changed file that turns that file back to `BEFORE`, named for
+  `verilume-cli repair --patch-dir` to apply, written whole through a temporary file and refused
+  over an existing patch unless `--force`; the closing lines count the patches and print the
+  command that puts the files back, and the total JSON record names `patch_file` beside `patched`.
+  The exit code is 2 when a file failed, 1 when any record differs and 0 otherwise.
 - **Evaluation-set near-duplicate and leakage check**: `verilume-cli eval-check EVAL
   [--against TRAIN] [--field PATH] [--threshold 0.8] [--top N]` streams JSON Lines evaluation
   records through a MinHash and banded-LSH index, without holding the records in memory. Without

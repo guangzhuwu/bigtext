@@ -89,7 +89,7 @@ verilume-cli diff-dir A B [--by content|size] [--names '*.c;*.h'] [-i] [--hidden
 verilume-cli only-in A B [-t] [--mask RE]                       lines of A nowhere in B
 verilume-cli diff-table A B --on COL                            tables compared by key
 verilume-cli keydiff BEFORE AFTER [--key F[,F...]] [--patch OUT]   JSON Lines records compared by key
-verilume-cli keydiff --against BEFORE FILE... [-r DIR [--names PAT] [--except PAT]] [--key F[,F...]] [--all-findings]
+verilume-cli keydiff --against BEFORE FILE... [-r DIR [--names PAT] [--except PAT]] [--key F[,F...]] [--all-findings] [--patch-dir DIR [--force]]
                                                                 a folder's records compared against one corpus
 verilume-cli sort [-r] [-n] [-i] [-u] [--natural] [--length] [-k FIELD [-t SEP]] FILE / uniq [-c] FILE / words FILE    any size, temp runs; -k by column; words gives count word
 verilume-cli transform --op upper|lower|title|toggle|numbers|noblanks|merge|trim FILE  text ops, streamed
@@ -449,8 +449,18 @@ by `--names`, cleared by `--except`) is compared against `BEFORE` in one run: ea
 the file and the reference, work files are skipped, a file that cannot be read is named on stderr
 while the rest continue, and closing counts give the clean, finding, skipped and failed files and
 the total findings. `--json` writes each finding naming both files and then that pair's total
-record. `--patch` and `-o` write one pair's output, so a batch refuses them, and the exit code is
-2 when a file failed.
+record. `--patch` and `-o` write one pair's output, so a batch refuses them. In a batch,
+`--patch-dir DIR` writes one merge patch per changed file, named as `repair --patch-dir` reads it
+(`<name>.patch.jsonl`, a repeated name numbered) and turning that file back to BEFORE rather than
+forward: a field the reference lacked is written as `null` for `--merge-patch` to take away, and a
+record that came or went stays beyond a patch, which the closing lines count. Each patch is written
+under a temporary name and moved into place whole, exists only where a record changed, and an
+existing patch is refused unless `--force` is given. The closing lines count the patches and
+records and print the `repair` command that puts the files back, with the run's `--key` when it is
+not `id` and `--merge-patch` where a patch takes a field out; the total JSON record names
+`patch_file` beside `patched`. A single pair writes its patch with `--patch OUT` and refuses
+`--patch-dir`, and `--force` without `--patch-dir` is refused too. The exit code is 2 when a file
+failed.
 `JSON findings…` (View) answers the parse, schema, shape, key and duplicate questions in the
 window: choose the first file and an optional second, set the key fields, and **Check** lists the
 findings with kind chips and a text filter. The duplicate check compares each record's text from

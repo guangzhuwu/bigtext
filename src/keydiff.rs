@@ -66,6 +66,19 @@ impl Finding {
     /// fields and what each changed field is to hold, `null` where the field is to go. Empty for a
     /// record that came or went, since a patch corrects records rather than moving them in and out.
     pub fn merge_patch(&self) -> String {
+        self.patch(false)
+    }
+
+    /// The record as the merge patch that takes the second file's record back to the first's —
+    /// the direction a folder of patches is applied in. A field the second record added is named
+    /// with a null, which `repair --merge-patch` reads as the field to take away. Empty for a
+    /// record that came or went, since a patch corrects records rather than moving them in and
+    /// out.
+    pub fn restore_patch(&self) -> String {
+        self.patch(true)
+    }
+
+    fn patch(&self, back: bool) -> String {
         if self.status != Status::Changed {
             return String::new();
         }
@@ -79,12 +92,13 @@ impl Finding {
             .and_then(|k| k.strip_suffix('}'))
             .unwrap_or("");
         out.push_str(body);
-        for (name, _, now) in &self.fields {
+        for (name, was, now) in &self.fields {
             out.push(',');
             out.push('"');
             out.push_str(&json_escape(name));
             out.push_str("\":");
-            out.push_str(if now.is_empty() { "null" } else { now });
+            let value = if back { was } else { now };
+            out.push_str(if value.is_empty() { "null" } else { value });
         }
         out.push('}');
         out
@@ -459,6 +473,7 @@ mod tests {
             }
         );
         assert_eq!(out[0].merge_patch(), "{\"id\":1,\"answer\":6}");
+        assert_eq!(out[0].restore_patch(), "{\"id\":1,\"answer\":5}");
     }
 
     #[test]
@@ -479,6 +494,18 @@ mod tests {
         assert_eq!((st.changed, st.field_changes, st.gained_nulls), (2, 2, 1));
         assert_eq!(out[0].merge_patch(), "{\"id\":1,\"note\":null}");
         assert_eq!(out[1].merge_patch(), "{\"id\":2,\"src\":null}");
+        assert_eq!(out[0].restore_patch(), "{\"id\":1,\"note\":\"x\"}");
+        assert_eq!(out[1].restore_patch(), "{\"id\":2,\"src\":null}");
+    }
+
+    #[test]
+    fn a_record_that_came_or_went_is_no_restore_patch() {
+        let (out, _) = run("{\"id\":1}\n", "{\"id\":1}\n{\"id\":2}\n", false);
+        let added = out
+            .iter()
+            .find(|f| f.status == Status::Added)
+            .expect("one added record");
+        assert_eq!(added.restore_patch(), "");
     }
 
     #[test]
