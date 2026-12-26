@@ -8439,6 +8439,17 @@ fn cmd_keydiff(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> Res
             }
         }
     }
+    if as_json {
+        let rec = crate::json_findings::check_batch_total_record(
+            files.len(),
+            clean,
+            dirty,
+            skipped,
+            failed,
+            listed,
+        );
+        writeln!(out, "{rec}")?;
+    }
     writeln!(
         err,
         "files: {} (clean {clean}, findings {dirty}, skipped {skipped}, failed {failed})",
@@ -9792,6 +9803,17 @@ fn cmd_eval_check(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> 
                 writeln!(err, "{m}")?;
             }
         }
+    }
+    if json() {
+        let rec = crate::json_findings::check_batch_total_record(
+            files.len(),
+            clean,
+            dirty,
+            skipped,
+            failed,
+            matches,
+        );
+        writeln!(out, "{rec}")?;
     }
     writeln!(
         err,
@@ -12613,23 +12635,32 @@ mod tests {
             .lines()
             .map(|l| serde_json::from_str(l).unwrap())
             .collect();
-        assert_eq!(recs.len(), 3, "{out}");
-        assert!(recs.iter().all(|r| r["first"] == serde_json::json!(ref_s)));
-        assert!(recs.iter().any(|r| {
+        assert_eq!(recs.len(), 4, "{out}");
+        assert!(recs[..3]
+            .iter()
+            .all(|r| r["first"] == serde_json::json!(ref_s)));
+        assert!(recs[..3].iter().any(|r| {
             r["status"] == "changed"
                 && r["second"] == serde_json::json!(changed_s)
                 && r["changes"][0]["field"] == "answer"
         }));
-        assert!(recs.iter().any(|r| {
+        assert!(recs[..3].iter().any(|r| {
             r["status"] == "total"
                 && r["second"] == serde_json::json!(clean_s)
                 && r["findings"] == 0
         }));
-        assert!(recs.iter().any(|r| {
+        assert!(recs[..3].iter().any(|r| {
             r["status"] == "total"
                 && r["second"] == serde_json::json!(changed_s)
                 && r["findings"] == 1
         }));
+        assert_eq!(
+            recs[3],
+            serde_json::json!({
+                "status": "total", "files": 4, "clean": 1, "with_findings": 1,
+                "skipped": 1, "failed": 1, "findings": 1,
+            })
+        );
         assert!(
             err.ends_with("files: 4 (clean 1, findings 1, skipped 1, failed 1)\nfindings: 1\n"),
             "{err}"
@@ -15649,15 +15680,22 @@ mod tests {
             .lines()
             .map(|l| serde_json::from_str(l).unwrap())
             .collect();
-        assert_eq!(recs.len(), 4, "{out}");
-        let totals = recs.iter().filter(|r| r["status"] == "total").count();
+        assert_eq!(recs.len(), 5, "{out}");
+        let totals = recs[..4].iter().filter(|r| r["status"] == "total").count();
         assert_eq!(totals, 2, "{out}");
-        assert!(recs
+        assert!(recs[..4]
             .iter()
             .any(|r| { r["status"] == "duplicate" && r["eval"] == serde_json::json!(dup_s) }));
-        assert!(recs.iter().all(|r| {
+        assert!(recs[..4].iter().all(|r| {
             r["eval"] == serde_json::json!(dup_s) || r["eval"] == serde_json::json!(clean_s)
         }));
+        assert_eq!(
+            recs[4],
+            serde_json::json!({
+                "status": "total", "files": 4, "clean": 1, "with_findings": 1,
+                "skipped": 1, "failed": 1, "findings": 2,
+            })
+        );
         assert!(
             err.ends_with("files: 4 (clean 1, findings 1, skipped 1, failed 1)\nfindings: 2\n"),
             "{err}"

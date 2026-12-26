@@ -1139,8 +1139,9 @@ keyboard shortcuts.
   Several `EVAL` files, or every file `-r DIR` reaches (limited by `--names`, cleared by
   `--except`), are checked in one run: each file's report is printed in turn, work files are
   skipped, a file that cannot be read is named while the rest continue, and closing counts on
-  stderr give the files and total matches. `--keep`, `--keep-train` and `-o` write one file and
-  are refused for a batch; the exit code is 2 when a file failed.
+  stderr give the files and total matches, and `--json` closes the batch with a
+  `{"status":"total",...}` record of the same counts and matches. `--keep`, `--keep-train` and
+  `-o` write one file and are refused for a batch; the exit code is 2 when a file failed.
 - **Repair records in bulk**: `verilume-cli repair TARGET --patches PATCH --in-place --key id`
   writes corrected records back into a JSON Lines file by key. Each line of the patch replaces
   only the fields it names in the record it names, so key order, escapes, numbers, the other
@@ -1546,8 +1547,9 @@ keyboard shortcuts.
   (limited by `--names`, cleared by `--except`) is compared against `BEFORE` in one run: each
   report names the file and the reference, work files are skipped, a file that cannot be read is
   named while the rest continue, and closing counts on stderr give the files and total findings;
-  `--json` writes each finding naming both files and then that pair's total record. `--patch` and
-  `-o` write one pair's output, so a batch refuses them. With `--patch-dir DIR`, a batch writes one
+  `--json` writes each finding naming both files, then that pair's total record, and closes the
+  batch with a `{"status":"total",...}` record of the same counts and findings. `--patch` and `-o`
+  write one pair's output, so a batch refuses them. With `--patch-dir DIR`, a batch writes one
   merge patch per changed file, named as `repair --patch-dir` reads (`<name>.patch.jsonl`, a
   repeated name numbered) that turns that file back to `BEFORE` — a field the reference lacked
   written as `null` for `--merge-patch` to take away — whole through a temporary file, only

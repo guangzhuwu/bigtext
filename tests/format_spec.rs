@@ -1526,13 +1526,21 @@ fn finding_commands_print_documented_json_and_exit_codes() {
     let (code, out, err) = run(&["keydiff", "--against", &a, &b, "--json"]);
     assert_eq!(code, 1, "{err}");
     let recs: Vec<Value> = out.lines().map(one_json).collect();
-    assert_eq!(recs.len(), 2, "{out}");
+    assert_eq!(recs.len(), 3, "{out}");
     assert_eq!(
         (recs[0]["first"].clone(), recs[0]["second"].clone()),
         (json!(a), json!(b))
     );
     assert_eq!(recs[0]["status"], "changed");
     assert_eq!(recs[1]["status"], "total");
+    assert_eq!(recs[1]["second"], json!(b));
+    assert_eq!(
+        recs[2],
+        json!({
+            "status": "total", "files": 1, "clean": 0, "with_findings": 1,
+            "skipped": 0, "failed": 0, "findings": 1,
+        })
+    );
 
     let dirty = put(d.path(), "dirty.jsonl", "{'x': 1,}\n{\"ok\": 2}\n");
     let (code, out, err) = run(&["jsonl-fix", &dirty, "--dry-run", "--json"]);
@@ -1583,6 +1591,94 @@ fn finding_commands_print_documented_json_and_exit_codes() {
             "status": "total", "files": 2, "changed": 1, "unchanged": 1,
             "skipped": 0, "failed": 0, "lines": 3, "valid": 2, "repaired": 1,
             "unrepaired": 0, "fixes": fixes,
+        })
+    );
+}
+
+#[test]
+fn evaluation_checks_print_documented_json_and_exit_codes() {
+    let d = tempfile::tempdir().unwrap();
+    let dup = put(
+        d.path(),
+        "eval.jsonl",
+        concat!(
+            "{\"question\":\"Capital of France?\",\"answer\":\"Paris\"}\n",
+            "{\"question\":\"Capital of France?\",\"answer\":\"Lyon\"}\n",
+            "{\"question\":\"Different topic entirely\",\"answer\":\"x\"}\n",
+        ),
+    );
+    let clean = put(
+        d.path(),
+        "clean-eval.jsonl",
+        "{\"question\":\"Different topic entirely\",\"answer\":\"x\"}\n",
+    );
+    let train = put(
+        d.path(),
+        "train.jsonl",
+        "{\"question\":\"Capital of France?\",\"answer\":\"Paris\"}\n",
+    );
+    let (code, out, err) = run(&["eval-check", &dup, "--json"]);
+    assert_eq!(code, 1, "{err}");
+    let recs: Vec<Value> = out.lines().map(one_json).collect();
+    assert_eq!(recs.len(), 2, "{out}");
+    assert_eq!(
+        recs[0],
+        json!({
+            "status": "duplicate", "eval": dup, "eval_line": 2, "eval_at": 51,
+            "against": Value::Null, "match_line": 1, "match_at": 0, "similarity": 1.0,
+        })
+    );
+    assert_eq!(
+        recs[1],
+        json!({
+            "status": "total", "eval": dup, "against": Value::Null, "field": Value::Null,
+            "threshold": 0.8,
+            "records": {
+                "eval": {"records": 3, "used": 3, "missing": 0, "bad": 0},
+                "against": Value::Null,
+            },
+            "matches": 1, "capped": false,
+        })
+    );
+    let (code, out, err) = run(&["eval-check", &dup, "--against", &train, "--json"]);
+    assert_eq!(code, 1, "{err}");
+    let recs: Vec<Value> = out.lines().map(one_json).collect();
+    assert_eq!(recs.len(), 3, "{out}");
+    assert_eq!(recs[0]["status"], "leak");
+    assert_eq!(
+        (recs[0]["eval_line"].clone(), recs[0]["match_line"].clone()),
+        (json!(1), json!(1))
+    );
+    assert_eq!(recs[1]["status"], "leak");
+    assert_eq!(
+        (recs[1]["eval_line"].clone(), recs[1]["match_line"].clone()),
+        (json!(2), json!(1))
+    );
+    assert_eq!(recs[2]["matches"], 2);
+    assert_eq!(
+        recs[2]["records"]["against"],
+        json!({"records": 1, "used": 1, "missing": 0, "bad": 0})
+    );
+    let (code, out, err) = run(&["eval-check", &dup, &clean, "--json"]);
+    assert_eq!(code, 1, "{err}");
+    let recs: Vec<Value> = out.lines().map(one_json).collect();
+    assert_eq!(recs.len(), 4, "{out}");
+    assert_eq!(recs[0]["status"], "duplicate");
+    assert_eq!(recs[1]["status"], "total");
+    assert_eq!(
+        (recs[1]["eval"].clone(), recs[1]["matches"].clone()),
+        (json!(dup), json!(1))
+    );
+    assert_eq!(recs[2]["status"], "total");
+    assert_eq!(
+        (recs[2]["eval"].clone(), recs[2]["matches"].clone()),
+        (json!(clean), json!(0))
+    );
+    assert_eq!(
+        recs[3],
+        json!({
+            "status": "total", "files": 2, "clean": 1, "with_findings": 1,
+            "skipped": 0, "failed": 0, "findings": 1,
         })
     );
 }

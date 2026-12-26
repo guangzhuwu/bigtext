@@ -209,8 +209,10 @@ over `EVAL`, `TRAIN` or the report output; the report output refuses to write ov
 `EVAL` files, or every file `-r DIR` reaches (limited by `--names`, cleared by `--except`), are
 checked in one run: each file's report is printed in turn, work files are skipped, a file that
 cannot be read is named on stderr while the rest continue, and closing counts name the clean,
-finding, skipped and failed files and the total matches. `--keep`, `--keep-train` and `-o` write
-one file, so a batch refuses them, and the exit code is 2 when any file failed.
+finding, skipped and failed files and the total matches; `--json` writes each file's records and
+total and closes with a `{"status":"total",...}` record of the same counts and matches. `--keep`,
+`--keep-train` and `-o` write one file, so a batch refuses them, and the exit code is 2 when a
+file failed.
 `--json` gives one JSON record per line on filter, levels, grep, count, stats, replace and saved
 (`{file, line, offset, text}`, errors as `{"error": …}`); `replace --in-place` instead gives
 `{file, replaced}`, and with `-r` one record for each file it passed over too, its `passed` naming why
@@ -221,11 +223,11 @@ said differently, its `said` array naming each round's file, line and value (a r
 field out says `remove`), and then the error that counts them; on `schema` it is one record per
 file and, for a batch, a closing total record, on `shapediff` one record for the pair or, for a
 batch, one per comparison and a closing total record, on `keydiff` one record for each finding
-and then the totals;
+and then the totals, and for a batch a closing total record after each pair's totals;
 on `jsonl-fix` one record per file and, for a batch, a closing total record;
 on `eval-check` one record for each matching pair and then the totals (with `--keep` or
 `--keep-train`, the totals carry a `clean` or `clean_train` object naming the output and its
-kept lines and dropped records);
+kept lines and dropped records), and for a batch a closing batch total after the per-file totals;
 `workspace index` prints one summary record, `workspace search` one `{file, line, offset, text}` record per
 match, and `workspace stats` one summary record with the extension breakdown. `workspace refresh` and
 `workspace diff` each print one record with the counts and a `rows` array of `{path, status, from, to}`, where
@@ -460,7 +462,8 @@ by `--names`, cleared by `--except`) is compared against `BEFORE` in one run: ea
 the file and the reference, work files are skipped, a file that cannot be read is named on stderr
 while the rest continue, and closing counts give the clean, finding, skipped and failed files and
 the total findings. `--json` writes each finding naming both files and then that pair's total
-record. `--patch` and `-o` write one pair's output, so a batch refuses them. In a batch,
+record, and closes the batch with a `{"status":"total",...}` record of the same counts and
+findings. `--patch` and `-o` write one pair's output, so a batch refuses them. In a batch,
 `--patch-dir DIR` writes one merge patch per changed file, named as `repair --patch-dir` reads it
 (`<name>.patch.jsonl`, a repeated name numbered) and turning that file back to BEFORE rather than
 forward: a field the reference lacked is written as `null` for `--merge-patch` to take away, and a

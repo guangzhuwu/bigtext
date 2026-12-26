@@ -10,6 +10,11 @@ Current release notes and downloads live in
 
 ### Added
 
+- **Batch totals in `keydiff` and `eval-check` JSON**: `keydiff --json` and `eval-check --json`
+  batches now close with the same `{"status":"total","files","clean","with_findings","skipped",
+  "failed","findings"}` record as `schema` and `shapediff`, after the per-pair or per-file totals.
+  Red: the batch tests read one record fewer than they expect; green after the closing records
+  were written; dropping the eval-check closure fails its batch test again.
 - **Batch totals in `schema` and `shapediff` JSON**: `schema --json` and `shapediff --json`
   batches now close with a `{"status":"total","files","clean","with_findings","skipped","failed",
   "findings"}` record, matching `jsonl-fix` and `keydiff`, and FORMATS.md documents it. Red: the

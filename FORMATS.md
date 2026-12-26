@@ -561,8 +561,10 @@ when the shapes agree, 1 when any finding is reported, and 2 on an error or a fa
 
 `keydiff BEFORE AFTER [--key F[,F...]] [--patch OUT] [--json]` writes one finding record for
 each changed, removed or added key and then a total record; a batch (`--against BEFORE FILE...`)
-writes each finding with `first` and `second` naming the compared pair and then that pair's
-total. A finding is `{"status","key","changes","patch"}`: `status` is `changed`, `removed` or
+writes each finding with `first` and `second` naming the compared pair, then that pair's total,
+and closes with `{"status":"total","files","clean","with_findings","skipped","failed",
+"findings"}` for the batch. A finding is `{"status","key","changes","patch"}`: `status` is
+`changed`, `removed` or
 `added`; `key` is the key object as parsed JSON (or its text when not JSON); each `changes`
 entry is `{"field","op","from","to"}`, where `op` is `changed`, `added` or `dropped`, `from` is
 left out when the field was added and `to` when it was dropped, and values are JSON values; and
@@ -604,10 +606,11 @@ remains invalid, and 2 on an error or a failed file.
 record per matching pair, `{"status","eval","eval_line","eval_at","against","match_line","match_at",
 "similarity"}`. `status` is `"duplicate"` without `--against` and `"leak"` with it; `eval` and
 `against` (or null) are the paths as displayed, lines are 1-based physical lines, offsets are
-bytes, and `similarity` is the estimated MinHash similarity at or above the threshold. The last
-record is `{"status":"total","eval","against","field","threshold","records":{"eval":{"records",
-"used","missing","bad"},"against":{...} or null},"matches","capped"}`: `field` is the named path
-or null, and `records` counts each line, the ones that held usable text, the ones whose text was
+bytes, and `similarity` is the estimated MinHash similarity at or above the threshold. For one
+EVAL, the last record is `{"status":"total","eval","against","field","threshold","records":
+{"eval":{"records","used","missing","bad"},"against":{...} or null},"matches","capped"}`:
+`field` is the named path or null, and `records` counts each line, the ones that held usable text,
+the ones whose text was
 empty or absent, and the ones that were not JSON or UTF-8. `--top N` cuts the pair records and
 leaves `matches` whole; `capped` says the run reached 10000 matches, and the text mode also says
 so on stderr. With `--keep OUT`, `OUT` receives the evaluation file without the matched records
@@ -621,8 +624,10 @@ In both cases the total record also carries `{"clean":{"out","kept","dropped"}}`
 path, `kept` counts the lines written, and `dropped` counts every matched record even when
 `matches` reached its cap. The two switches cannot be used together. Each refuses to overwrite
 `EVAL`, `TRAIN` or the report output, and the report output refuses to overwrite `EVAL` or `TRAIN`.
-The command returns 0 when no pair is found, 1 when any is found, and 2 on an error or when no
-record held text to compare.
+A batch (several EVAL files or `-r DIR`) writes each file's pair records and total with its
+`eval`, then closes with `{"status":"total","files","clean","with_findings","skipped","failed",
+"findings"}` for the batch. The command returns 0 when no pair is found, 1 when any is found, and
+2 on an error or when no record held text to compare.
 
 ### Other JSON commands
 
