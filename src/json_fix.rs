@@ -123,10 +123,34 @@ impl FixReport {
     }
 }
 
+/// Repairs `buf` line by line into `out`, writing every line that stays invalid to `quarantine`
+/// as a JSON Lines record instead of copying it to `out`. Each record names the source `line`
+/// (1-based), its starting byte `at`, the repair `message` and the line's `text` without its
+/// break, decoded as UTF-8 with invalid bytes replaced. Returns `None` when cancelled.
+pub fn fix_lines_with_quarantine(
+    buf: &TextBuf,
+    out: &mut dyn io::Write,
+    quarantine: &mut dyn io::Write,
+    cancel: &CancelToken,
+    progress: Option<&Progress>,
+) -> io::Result<Option<FixReport>> {
+    fix_lines_into(buf, out, Some(quarantine), cancel, progress)
+}
+
 /// Repairs `buf` line by line into `out`. Returns `None` when cancelled.
 pub fn fix_lines(
     buf: &TextBuf,
     out: &mut dyn io::Write,
+    cancel: &CancelToken,
+    progress: Option<&Progress>,
+) -> io::Result<Option<FixReport>> {
+    fix_lines_into(buf, out, None, cancel, progress)
+}
+
+fn fix_lines_into(
+    buf: &TextBuf,
+    out: &mut dyn io::Write,
+    mut quarantine: Option<&mut dyn io::Write>,
     cancel: &CancelToken,
     progress: Option<&Progress>,
 ) -> io::Result<Option<FixReport>> {
@@ -198,16 +222,36 @@ pub fn fix_lines(
             }
             Outcome::Unrepaired(message) => {
                 report.unrepaired += 1;
+                let line_no = buf.line_of(off).0 + 1;
+                if let Some(q) = quarantine.as_deref_mut() {
+                    let text = String::from_utf8_lossy(line);
+                    let rec = serde_json::json!({
+                        "line": line_no,
+                        "at": off,
+                        "message": message,
+                        "text": text.as_ref(),
+                    });
+                    q.write_all(
+                        serde_json::to_string(&rec)
+                            .map_err(io::Error::other)?
+                            .as_bytes(),
+                    )?;
+                    q.write_all(b"\n")?;
+                }
                 if report.problems.len() < PROBLEMS_MAX {
                     report.problems.push(FixProblem {
-                        line: buf.line_of(off).0 + 1,
+                        line: line_no,
                         at: off,
                         message,
                     });
                 } else {
                     report.capped = true;
                 }
-                pending = Some(copy);
+                if quarantine.is_none() {
+                    pending = Some(copy);
+                } else {
+                    pending = None;
+                }
             }
         }
     }
@@ -554,6 +598,49 @@ mod tests {
             .unwrap()
             .unwrap();
         (out, r)
+    }
+
+    #[test]
+    fn quarantines_bad_lines_and_keeps_the_repaired_copy_clean() {
+        let input = b"{\"a\":1,}\n{\"bad\": }\n{\"b\": True}\nnot json\n";
+        let (_f, t) = buf(input);
+        let (mut out, mut bad) = (Vec::new(), Vec::new());
+        let r = fix_lines_with_quarantine(&t, &mut out, &mut bad, &CancelToken::new(), None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(out, b"{\"a\":1}\n{\"b\": true}\n");
+        let records: Vec<serde_json::Value> = std::str::from_utf8(&bad)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(records.len(), 2, "{}", String::from_utf8_lossy(&bad));
+        assert_eq!(records[0]["line"], 2);
+        assert_eq!(records[0]["at"], 9);
+        assert_eq!(records[0]["text"], "{\"bad\": }");
+        assert!(
+            records[0]["message"]
+                .as_str()
+                .unwrap()
+                .contains("a value is missing after the key"),
+            "{}",
+            records[0]["message"]
+        );
+        assert_eq!(records[1]["line"], 4);
+        assert_eq!(records[1]["at"], 31);
+        assert_eq!(records[1]["text"], "not json");
+        assert!(!records[1]["message"].as_str().unwrap().is_empty());
+        assert_eq!((r.lines, r.valid, r.repaired, r.unrepaired), (4, 0, 2, 2));
+        assert_eq!(r.problems.len(), 2);
+        // A file whose only line is bad becomes empty and still leaves that line in quarantine.
+        let (_f, t) = buf(b"{\"bad\": }\n");
+        let (mut out, mut bad) = (Vec::new(), Vec::new());
+        let r = fix_lines_with_quarantine(&t, &mut out, &mut bad, &CancelToken::new(), None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(out, b"");
+        assert_eq!((r.lines, r.valid, r.repaired, r.unrepaired), (1, 0, 0, 1));
+        assert_eq!(bad.iter().filter(|b| **b == b'\n').count(), 1);
     }
 
     #[test]

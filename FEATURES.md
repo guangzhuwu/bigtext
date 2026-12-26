@@ -1117,9 +1117,15 @@ keyboard shortcuts.
   one run; `--dry-run` previews the batch without touching a file; Verilume's own work files
   (`.verilume.tmp`, `.bigtext.tmp`, `.bak.tmp`, `.bak`) are skipped, a file that fails is
   reported while the rest continue, each changed or still-invalid file is named, and a closing
-  totals line counts files and fixes; exit code 2 means a file failed. `--json` writes the same
-  counts as one record per file and, for a batch, a closing total record on stdout, and goes with
-  `--dry-run`, `-o OUT` or `--in-place`.
+  totals line counts files and fixes; exit code 2 means a file failed. With `--quarantine BAD` on
+  one file repaired to `-o OUT` or `--in-place`, lines that stay invalid are written to `BAD` as
+  JSON Lines records of `line`, `at`, `message` and `text` and left out of the repaired output, so
+  the clean part is usable while the bad lines stay auditable with their source position; a clean
+  file still writes an empty sidecar, a batch or `--dry-run` refuses the switch, the sidecar refuses
+  a read-only file, and the exit code is 0 when every invalid line was quarantined. `--json` adds
+  `quarantine` and `quarantined` to the record. `--json` writes the same counts as one record per
+  file and, for a batch, a closing total record on stdout, and goes with `--dry-run`, `-o OUT` or
+  `--in-place`.
   `verilume-cli validate FILE...` or `validate -r DIR [--names PAT] [--except PAT]` checks a batch
   the same way: every file is checked as the kind it looks like (CSV / TSV, JSON or JSON Lines,
   with `--chat` for chat records), each problem carries its file name in front, a file that cannot

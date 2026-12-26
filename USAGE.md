@@ -111,7 +111,9 @@ verilume-cli validate FILE [--as csv|json|jsonl] [--numeric 3,5] [--chat]  malfo
                                                                 --chat: JSON Lines as chat records
 verilume-cli validate -r DIR [--names PAT] [--except PAT] [--as csv|json|jsonl] [--numeric 3,5] [--chat]
                                                                 a folder checked file by file, with totals
-verilume-cli jsonl-fix FILE... [-o OUT | --in-place [--bak] [--force] | --dry-run] [--json]  dirty JSON Lines syntax repaired line by line
+verilume-cli jsonl-fix FILE... [-o OUT | --in-place [--bak] [--force] | --dry-run]
+                                [--json] [--quarantine BAD]
+                                                                JSON Lines repaired line by line
 verilume-cli jsonl-fix -r DIR [--names PAT] [--except PAT] [--in-place [--bak] [--force] | --dry-run] [--json]
                                                                 JSON Lines batch repaired in place or previewed
 verilume-cli csv-fix FILE... [-o OUT | --in-place [--bak] [--force] | --dry-run] [--json]  stray and unclosed CSV / TSV quotes repaired
@@ -185,7 +187,15 @@ without touching a file, `-o` has no meaning for a batch, files of Verilume's ow
 or written is reported while the run goes on. In a batch the report goes to stderr with each
 changed or still-invalid file by name and then the totals; the exit code is 0 when every line is
 valid after the run, 1 when any line is still invalid, and 2 for an error or a failed file. The
-counts of a `--dry-run` batch say what would change without touching a file. `--json` writes the
+counts of a `--dry-run` batch say what would change without touching a file. With `--quarantine BAD`
+on one `FILE` repaired with `-o OUT` or `--in-place`, every line that stays invalid is written to
+`BAD` as a JSON Lines record naming its 1-based `line`, starting byte `at`, repair `message` and its
+`text` without the line break, and is left out of the repaired output with its line ending; a clean
+file still writes an empty `BAD`, replacing a stale one. `BAD` may not name the input or output and
+refuses a read-only file; writing the sidecar is atomic with the repaired file, so if `BAD` cannot
+be written neither is written. A batch and `--dry-run` refuse `--quarantine`. With it the exit code
+is 0 when every line that stays invalid was quarantined, and the JSON record also carries
+`quarantine` and `quarantined`. `--json` writes the
 report as JSON records on stdout instead of text on stderr: one record per file naming its file,
 `mode` (`preview`, `copy` or `in-place`), whether it `changed`, line counts, `fixes` by kind and
 `problems`, and for a batch a closing `{"status":"total",...}` record with the file counts and

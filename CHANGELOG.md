@@ -10,6 +10,22 @@ Current release notes and downloads live in
 
 ### Added
 
+- **Malformed JSON Lines lines moved to an auditable sidecar**: `verilume-cli jsonl-fix` now
+  takes `--quarantine BAD` on one file repaired with `-o OUT` or `--in-place`. Every line that
+  cannot be repaired is left out of the cleaned output and written to `BAD` as a JSON Lines record
+  `{"line","at","message","text"}` with its 1-based line, starting byte, repair message and text
+  without the line break, so a training or upload file is clean while each bad line stays
+  inspectable; a clean file still writes an empty sidecar, replacing a stale one. The switch
+  refuses a batch, `--dry-run`, a `BAD` naming the input or output, and a read-only sidecar unless
+  `--force` goes with `--in-place`; both temporaries are staged atomically, so a sidecar that
+  cannot be written leaves the input and output untouched. With `--quarantine`, exit code 0 means
+  every remaining invalid line was quarantined, the text report prints `quarantined: N line(s) to
+  BAD`, and `--json` adds `quarantine` and `quarantined`. FORMATS.md, USAGE.md, FEATURES.md and the
+  READMEs document the record, switch and exit code, and the format contract test holds them. Red
+  before the wiring: the unit test saw bad lines still in `out` and the CLI tests failed on the
+  unknown option. Reverse mutation: changing the quarantine branch to copy the bad line instead of
+  dropping it made `jsonl_fix_quarantine_moves_bad_lines_to_a_sidecar` fail after a successful
+  build. Green: full gates pass: lib 1227, bins 368, self-test 494 passed and 49 skipped.
 - **Workspace manifests follow symbolic links only when asked**: manifests are version 3 with an
   optional `follow_links` header member. Versions 1 and 2 still read, and `workspace refresh`
   upgrades any manifest it rewrites to version 3 without reporting changes that did not happen,

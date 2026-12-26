@@ -609,12 +609,18 @@ count lines already valid, rewritten to valid JSON, and still invalid; `fixes` h
 per kind (`trailing_comma`, `python_literal`, `js_literal`, `non_finite`, `single_quote`,
 `unquoted_key`, `control_char`, `bad_escape`, `bom`); `problems` lists at most 10000 unrepaired
 lines as `{"line","at","message"}`, with 1-based line and the line's starting byte offset, and
-`capped` says whether that list was cut. A batch (several files or `-r DIR`, with `--dry-run`
-or `--in-place`) writes a record for every file read and then `{"status":"total","files",
-"changed","unchanged","skipped","failed","lines","valid","repaired","unrepaired","fixes"}`; a
-file that could not be read is named on stderr and counted only in `failed`, and a Verilume work
-file in `skipped`. The exit code is 0 when every line is valid afterwards, 1 when any line
-remains invalid, and 2 on an error or a failed file.
+`capped` says whether that list was cut. With `--quarantine BAD` (one file with `-o OUT` or
+`--in-place`), unrepaired lines are left out of the repaired output and written to `BAD` as JSON
+Lines records `{"line","at","message","text"}`, where `text` is the line without its line break;
+the record also carries `quarantine` (the displayed path) and `quarantined` (the count), and
+`changed` is true when a line was repaired or quarantined. A batch and `--dry-run` refuse
+`--quarantine`, and `BAD` may not name the input or output. A batch (several files or
+`-r DIR`, with `--dry-run` or `--in-place`) writes a record for every file read and then
+`{"status":"total","files","changed","unchanged","skipped","failed","lines","valid","repaired",
+"unrepaired","fixes"}`; a file that could not be read is named on stderr and counted only in
+`failed`, and a Verilume work file in `skipped`. The exit code is 0 when every line is valid
+afterwards (or every still-invalid line was quarantined), 1 when any line remains invalid, and 2
+on an error or a failed file.
 
 `csv-fix FILE... [--json]` reports a repair only with `--dry-run`, `-o OUT` or `--in-place`
 (a plain run writes repaired bytes on stdout, where a report would mix with them) and writes one

@@ -1611,6 +1611,64 @@ fn finding_commands_print_documented_json_and_exit_codes() {
             "unrepaired": 0, "fixes": fixes,
         })
     );
+    let qin = put(d.path(), "qin.jsonl", "{'x': 1,}\n{\"bad\": }\n");
+    let qclean = d.path().join("qclean.jsonl");
+    let qbad = d.path().join("qbad.jsonl");
+    let qclean_s = qclean.to_string_lossy().into_owned();
+    let qbad_s = qbad.to_string_lossy().into_owned();
+    let (code, out, err) = run(&[
+        "jsonl-fix",
+        &qin,
+        "-o",
+        &qclean_s,
+        "--quarantine",
+        &qbad_s,
+        "--json",
+    ]);
+    assert_eq!(code, 0, "{err}");
+    let v = one_json(&out);
+    assert_eq!(v["file"], qin);
+    assert_eq!(v["mode"], "copy");
+    assert_eq!(v["changed"], true);
+    assert_eq!(
+        (
+            v["lines"].clone(),
+            v["valid"].clone(),
+            v["repaired"].clone(),
+            v["unrepaired"].clone()
+        ),
+        (json!(2), json!(0), json!(1), json!(1))
+    );
+    assert_eq!(v["fixes"], fixes);
+    assert_eq!(v["quarantine"], qbad_s);
+    assert_eq!(v["quarantined"], 1);
+    let problems = v["problems"].as_array().unwrap();
+    assert_eq!(problems.len(), 1);
+    assert_eq!(
+        (problems[0]["line"].clone(), problems[0]["at"].clone()),
+        (json!(2), json!(10))
+    );
+    assert!(!problems[0]["message"].as_str().unwrap().is_empty());
+    assert_eq!(v["capped"], false);
+    assert_eq!(fs::read(&qclean).unwrap(), b"{\"x\": 1}\n");
+    let side: Vec<Value> = fs::read_to_string(&qbad)
+        .unwrap()
+        .lines()
+        .map(one_json)
+        .collect();
+    assert_eq!(side.len(), 1);
+    assert_eq!(
+        (
+            side[0]["line"].clone(),
+            side[0]["at"].clone(),
+            side[0]["text"].clone()
+        ),
+        (json!(2), json!(10), json!("{\"bad\": }"))
+    );
+    assert!(!side[0]["message"].as_str().unwrap().is_empty());
+    let (code, out, err) = run(&["jsonl-fix", &qin, "--dry-run", "--quarantine", &qbad_s]);
+    assert_eq!((code, out.as_str()), (2, ""), "{err}");
+    assert!(!err.is_empty());
 }
 
 #[test]

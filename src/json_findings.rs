@@ -219,9 +219,16 @@ fn fix_counts(f: &FixCounts) -> Value {
 }
 
 /// One `jsonl-fix --json` record: what the repair found and did to one file, whether it wrote the
-/// file (`in-place`), wrote a copy (`copy`) or only read it (`preview`).
-pub fn jsonl_fix_record(path: &Path, mode: &str, changed: bool, report: &FixReport) -> Value {
-    json!({
+/// file (`in-place`), wrote a copy (`copy`) or only read it (`preview`). With `quarantine`, the
+/// record also names the sidecar and how many invalid lines went there.
+pub fn jsonl_fix_record(
+    path: &Path,
+    mode: &str,
+    changed: bool,
+    report: &FixReport,
+    quarantine: Option<&Path>,
+) -> Value {
+    let mut rec = json!({
         "file": display_path(path),
         "mode": mode,
         "changed": changed,
@@ -233,7 +240,12 @@ pub fn jsonl_fix_record(path: &Path, mode: &str, changed: bool, report: &FixRepo
         "problems": report.problems.iter().map(|p| json!({
             "line": p.line, "at": p.at, "message": p.message })).collect::<Vec<_>>(),
         "capped": report.capped,
-    })
+    });
+    if let Some(q) = quarantine {
+        rec["quarantine"] = json!(display_path(q));
+        rec["quarantined"] = json!(report.unrepaired);
+    }
+    rec
 }
 
 /// The closing `jsonl-fix --json` record of a batch: the file counts and the totals of the files

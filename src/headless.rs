@@ -462,6 +462,7 @@ COMMAND --help (or -h) prints only that command's part of this help;
         failed, with the total problems listed. Exit code 2 means a file
         failed.
   jsonl-fix FILE... [-o OUT | --in-place [--bak] [--force] | --dry-run] [--json]
+          [--quarantine BAD]
   jsonl-fix -r DIR [--names PAT] [--except PAT]
           [--in-place [--bak] [--force] | --dry-run] [--json]
         Repairs the usual syntax dirt in JSON Lines, line by line and streaming:
@@ -479,8 +480,15 @@ COMMAND --help (or -h) prints only that command's part of this help;
         program wrote while the run worked. A compressed file cannot be rewritten
         in place. --dry-run reports the same counts and lists without writing
         anything or printing repaired lines, and cannot be given with -o or
-        --in-place. Several FILEs, or every file -r DIR reaches (limited by
-        --names and cleared by --except; --names and --except need -r), are
+        --in-place. --quarantine BAD, over one FILE with -o or --in-place, writes
+        every line that stays invalid to BAD as JSON Lines records naming line,
+        at, message and text, and leaves those lines out of the repaired output,
+        so the clean part can be written while the bad lines stay auditable in
+        one file; a clean input still writes an empty BAD. It cannot be combined
+        with --dry-run or a batch, BAD may not name the input or output file,
+        and if BAD cannot be written nothing else is written. Several FILEs, or
+        every file -r DIR reaches (limited by --names and cleared by --except;
+        --names and --except need -r), are
         repaired in place together: --in-place is required to write and
         --dry-run previews the batch without touching a file; -o has no meaning
         for a batch, files of Verilume's own work (.verilume.tmp, .bigtext.tmp,
@@ -490,8 +498,9 @@ COMMAND --help (or -h) prints only that command's part of this help;
         instead, one per file naming its lines, fixes and unrepaired lines and,
         for a batch, a closing total record; it goes with --dry-run, -o OUT or
         --in-place, because repaired lines written to stdout leave no room for
-        the report. Exit code 0 when every line is valid after the run, 1 when
-        any line is still invalid, 2 an error or a failed file.
+        the report. Exit code 0 when every line is valid after the run or every
+        line that stays invalid went to --quarantine, 1 when any line is still
+        invalid, 2 an error or a failed file.
   csv-fix FILE... [-o OUT | --in-place [--bak] [--force] | --dry-run] [--json]
   csv-fix -r DIR [--names PAT] [--except PAT]
           [--in-place [--bak] [--force] | --dry-run] [--json]
@@ -9207,6 +9216,53 @@ fn cmd_pivot(args: &[String], out: &mut dyn Write) -> Res<i32> {
     Ok(0)
 }
 
+/// The refusal a read-only quarantine sidecar brings, which `--force` with `--in-place` answers.
+fn jsonl_fix_quarantine_guard(path: &Path, force: bool) -> Option<String> {
+    (!force && crate::save::read_only(path)).then(|| {
+        format!(
+            concat!(
+                "{} is marked read-only: --quarantine would replace it; ",
+                "clear the mark, or use --force with --in-place"
+            ),
+            display_path(path)
+        )
+    })
+}
+
+/// A new repaired copy of `target` at `temp`, buffered and guarded by the volume it will fill.
+fn jsonl_fix_temp(
+    temp: &Path,
+    target: &Path,
+) -> Res<crate::decompress::SpaceGuard<io::BufWriter<std::fs::File>>> {
+    let file = crate::save::create_temp(temp, target)
+        .map_err(|e| Fail(crate::save::describe(&e, target)))?;
+    Ok(crate::decompress::guarded(
+        temp,
+        io::BufWriter::with_capacity(8 << 20, file),
+    ))
+}
+
+/// A new quarantine sidecar for `target` at `temp`, packed as `target`'s name asks and guarded by
+/// the volume it will fill.
+fn jsonl_fix_quarantine_temp(
+    temp: &Path,
+    target: &Path,
+) -> Res<crate::decompress::Packer<crate::decompress::SpaceGuard<io::BufWriter<std::fs::File>>>> {
+    let file = crate::save::create_temp(temp, target)
+        .map_err(|e| Fail(crate::save::describe(&e, target)))?;
+    let packed = crate::decompress::Packer::new(
+        crate::decompress::guarded(temp, io::BufWriter::with_capacity(1 << 20, file)),
+        crate::decompress::target_kind(target),
+    );
+    match packed {
+        Ok(p) => Ok(p),
+        Err(e) => {
+            let _ = std::fs::remove_file(temp);
+            fail(format!("{}: {e}", display_path(target)))
+        }
+    }
+}
+
 /// What repairing one file in place did: its line report and whether the file's bytes changed.
 struct JsonlFixed {
     report: crate::json_fix::FixReport,
@@ -9220,6 +9276,7 @@ fn jsonl_fix_say(
     r: &crate::json_fix::FixReport,
     lead: &str,
     name: Option<&str>,
+    quarantine: Option<&Path>,
 ) -> io::Result<()> {
     if let Some(n) = name {
         writeln!(err, "{n}:")?;
@@ -9227,6 +9284,15 @@ fn jsonl_fix_say(
     writeln!(err, "{lead}{}", r.summary())?;
     if r.fixes.total() > 0 {
         writeln!(err, "{lead}fixed: {}", r.fixes.detail())?;
+    }
+    if let Some(q) = quarantine {
+        writeln!(
+            err,
+            "{lead}quarantined: {} line{} to {}",
+            r.unrepaired,
+            if r.unrepaired == 1 { "" } else { "s" },
+            display_path(q)
+        )?;
     }
     if !r.problems.is_empty() {
         writeln!(err, "{lead}unrepaired:")?;
@@ -9247,7 +9313,12 @@ fn jsonl_fix_say(
 /// Repairs one file in place through a temporary copy beside it, with the same guards a save uses:
 /// a read-only file and a file another program wrote while the run worked are left alone unless
 /// `force` says otherwise. A file with nothing to fix is not rewritten and keeps its date.
-fn jsonl_fix_in_place(path: &Path, backup: bool, force: bool) -> Res<JsonlFixed> {
+fn jsonl_fix_in_place(
+    path: &Path,
+    backup: bool,
+    force: bool,
+    quarantine: Option<&str>,
+) -> Res<JsonlFixed> {
     if crate::decompress::detect(path).is_some() {
         return fail(format!(
             "{}: a compressed file cannot be rewritten in place; give -o OUT",
@@ -9265,44 +9336,85 @@ fn jsonl_fix_in_place(path: &Path, backup: bool, force: bool) -> Res<JsonlFixed>
             buf.codec.enc.name()
         ));
     }
+    let q_target = quarantine.map(Path::new);
+    if let Some(q) = q_target {
+        if let Some(m) = jsonl_fix_quarantine_guard(q, force) {
+            return fail(m);
+        }
+    }
     let was = Witness::at(path);
     let temp = crate::save::temp_path_for(path);
-    let temp_file =
-        crate::save::create_temp(&temp, path).map_err(|e| Fail(crate::save::describe(&e, path)))?;
+    let q_temp = q_target.map(crate::save::temp_path_for);
     let written = (|| -> Res<crate::json_fix::FixReport> {
-        let mut w =
-            crate::decompress::guarded(&temp, io::BufWriter::with_capacity(8 << 20, &temp_file));
-        let r = crate::json_fix::fix_lines(&buf, &mut w, &CancelToken::new(), None)
+        let mut w = jsonl_fix_temp(&temp, path)?;
+        let mut qw = match (q_target, q_temp.as_deref()) {
+            (Some(q), Some(qt)) => Some(jsonl_fix_quarantine_temp(qt, q)?),
+            _ => None,
+        };
+        let r = match qw.as_mut() {
+            Some(qw) => crate::json_fix::fix_lines_with_quarantine(
+                &buf,
+                &mut w,
+                qw,
+                &CancelToken::new(),
+                None,
+            )
             .map_err(|e| Fail(format!("{}: {e}", display_path(path))))?
-            .ok_or_else(|| Fail(format!("{}: cancelled", display_path(path))))?;
+            .ok_or_else(|| Fail(format!("{}: cancelled", display_path(path))))?,
+            None => crate::json_fix::fix_lines(&buf, &mut w, &CancelToken::new(), None)
+                .map_err(|e| Fail(format!("{}: {e}", display_path(path))))?
+                .ok_or_else(|| Fail(format!("{}: cancelled", display_path(path))))?,
+        };
         w.flush()
             .map_err(|e| Fail(format!("{}: {e}", display_path(path))))?;
-        drop(w);
-        temp_file
+        w.inner()
+            .get_ref()
             .sync_all()
             .map_err(|e| Fail(format!("{}: {e}", display_path(path))))?;
+        if let (Some(q), Some(qw)) = (q_target, qw) {
+            let mut done = qw.finish()?;
+            done.flush()
+                .map_err(|e| Fail(format!("{}: {e}", display_path(q))))?;
+            done.inner()
+                .get_ref()
+                .sync_all()
+                .map_err(|e| Fail(format!("{}: {e}", display_path(q))))?;
+        }
         Ok(r)
     })();
-    drop(temp_file);
     let r = match written {
         Ok(r) => r,
         Err(e) => {
             let _ = std::fs::remove_file(&temp);
+            if let Some(qt) = &q_temp {
+                let _ = std::fs::remove_file(qt);
+            }
             return Err(e);
         }
     };
     // The handle the old text was read through goes before its place is taken: on Windows the swap
     // refuses to work while a process still holds the file open.
     drop(buf);
-    let changed = r.fixes.total() > 0;
-    if changed {
+    let changed = r.fixes.total() > 0 || (q_target.is_some() && r.unrepaired > 0);
+    if changed || q_target.is_some() {
         if let Some(stale) = in_place_stale(was.as_ref(), path, force) {
             let _ = std::fs::remove_file(&temp);
+            if let Some(qt) = &q_temp {
+                let _ = std::fs::remove_file(qt);
+            }
             return fail(in_place_words(stale, path));
+        }
+    }
+    if changed {
+        if let (Some(q), Some(qt)) = (q_target, &q_temp) {
+            crate::save::finalize(qt, q, false).map_err(Fail)?;
         }
         crate::save::finalize(&temp, path, backup).map_err(Fail)?;
     } else {
         let _ = std::fs::remove_file(&temp);
+        if let (Some(q), Some(qt)) = (q_target, &q_temp) {
+            crate::save::finalize(qt, q, false).map_err(Fail)?;
+        }
     }
     Ok(JsonlFixed { report: r, changed })
 }
@@ -9342,12 +9454,21 @@ fn cmd_jsonl_fix(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> R
     let a = Args::parse(
         args,
         &["--in-place", "--bak", "--force", "--dry-run"],
-        &["-o", "--output", "-r", "--recursive", "--names", "--except"],
+        &[
+            "-o",
+            "--output",
+            "-r",
+            "--recursive",
+            "--names",
+            "--except",
+            "--quarantine",
+        ],
     )?;
     let output = a.opt(&["-o", "--output"]);
     let recursive = a.opt(&["-r", "--recursive"]);
     let names = a.opt(&["--names"]);
     let except = a.opt(&["--except"]);
+    let quarantine = a.opt(&["--quarantine"]);
     if (names.is_some() || except.is_some()) && recursive.is_none() {
         return fail("--names and --except go with -r DIR");
     }
@@ -9385,6 +9506,35 @@ fn cmd_jsonl_fix(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> R
     if !in_place && (backup || force) {
         return fail("--bak and --force only go with --in-place");
     }
+    let quarantine_path = quarantine.map(Path::new);
+    if let Some(q) = quarantine_path {
+        if batch {
+            return fail("--quarantine names one file: repair one FILE at a time");
+        }
+        if dry_run {
+            return fail("--dry-run writes nothing: drop --quarantine");
+        }
+        if !in_place && output.is_none() {
+            return fail("--quarantine needs -o OUT or --in-place");
+        }
+        if crate::repair::same_file(q, &files[0]) {
+            return fail(format!(
+                "--quarantine {} names the file being repaired",
+                display_path(q)
+            ));
+        }
+        if let Some(o) = output {
+            if crate::repair::same_file(q, Path::new(o)) {
+                return fail(format!(
+                    "--quarantine {} names the output file",
+                    display_path(q)
+                ));
+            }
+        }
+        if let Some(m) = jsonl_fix_quarantine_guard(q, force && in_place) {
+            return fail(m);
+        }
+    }
     if batch {
         let mut totals = crate::json_fix::FixReport::default();
         let (mut changed, mut unchanged, mut skipped, mut failed) = (0u64, 0, 0, 0);
@@ -9399,7 +9549,7 @@ fn cmd_jsonl_fix(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> R
                     report,
                 })
             } else {
-                jsonl_fix_in_place(path, backup, force)
+                jsonl_fix_in_place(path, backup, force, None)
             };
             match outcome {
                 Ok(done) => {
@@ -9418,12 +9568,13 @@ fn cmd_jsonl_fix(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> R
                                 path,
                                 mode,
                                 done.changed,
-                                &done.report
+                                &done.report,
+                                None
                             )
                         )?;
                     } else if done.changed || !done.report.problems.is_empty() {
                         let name = display_path(path);
-                        jsonl_fix_say(err, &done.report, "  ", Some(&name))?;
+                        jsonl_fix_say(err, &done.report, "  ", Some(&name), None)?;
                     }
                 }
                 Err(Fail(m)) => {
@@ -9469,7 +9620,7 @@ fn cmd_jsonl_fix(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> R
     }
     let path = &files[0];
     if in_place {
-        let done = jsonl_fix_in_place(path, backup, force)?;
+        let done = jsonl_fix_in_place(path, backup, force, quarantine)?;
         if json() {
             writeln!(
                 out,
@@ -9478,13 +9629,18 @@ fn cmd_jsonl_fix(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> R
                     path,
                     "in-place",
                     done.changed,
-                    &done.report
+                    &done.report,
+                    quarantine_path
                 )
             )?;
         } else {
-            jsonl_fix_say(err, &done.report, "", None)?;
+            jsonl_fix_say(err, &done.report, "", None, quarantine_path)?;
         }
-        return Ok(if done.report.unrepaired > 0 { 1 } else { 0 });
+        return Ok(if done.report.unrepaired > 0 && quarantine_path.is_none() {
+            1
+        } else {
+            0
+        });
     }
     if dry_run {
         let r = jsonl_fix_preview(path, false)?;
@@ -9492,10 +9648,16 @@ fn cmd_jsonl_fix(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> R
             writeln!(
                 out,
                 "{}",
-                crate::json_findings::jsonl_fix_record(path, "preview", r.fixes.total() > 0, &r)
+                crate::json_findings::jsonl_fix_record(
+                    path,
+                    "preview",
+                    r.fixes.total() > 0,
+                    &r,
+                    None
+                )
             )?;
         } else {
-            jsonl_fix_say(err, &r, "", None)?;
+            jsonl_fix_say(err, &r, "", None, None)?;
         }
         return Ok(if r.unrepaired > 0 { 1 } else { 0 });
     }
@@ -9509,21 +9671,34 @@ fn cmd_jsonl_fix(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> R
     }
     let cancel = CancelToken::new();
     let mut got = None;
-    with_output(output, out, |w| {
-        got = crate::json_fix::fix_lines(&buf, w, &cancel, None)?;
-        Ok(())
-    })?;
+    match quarantine {
+        Some(q) => with_output(output, out, |w| {
+            with_output(Some(q), &mut io::sink(), |qw| {
+                got = crate::json_fix::fix_lines_with_quarantine(&buf, w, qw, &cancel, None)?;
+                Ok(())
+            })
+        })?,
+        None => with_output(output, out, |w| {
+            got = crate::json_fix::fix_lines(&buf, w, &cancel, None)?;
+            Ok(())
+        })?,
+    }
     let r = got.ok_or_else(|| Fail("cancelled".into()))?;
+    let changed = r.fixes.total() > 0 || (quarantine.is_some() && r.unrepaired > 0);
     if json() {
         writeln!(
             out,
             "{}",
-            crate::json_findings::jsonl_fix_record(path, "copy", r.fixes.total() > 0, &r)
+            crate::json_findings::jsonl_fix_record(path, "copy", changed, &r, quarantine_path)
         )?;
     } else {
-        jsonl_fix_say(err, &r, "", None)?;
+        jsonl_fix_say(err, &r, "", None, quarantine_path)?;
     }
-    Ok(if r.unrepaired > 0 { 1 } else { 0 })
+    Ok(if r.unrepaired > 0 && quarantine.is_none() {
+        1
+    } else {
+        0
+    })
 }
 
 /// What repairing one CSV file in place did: its report and whether the file's bytes changed.
@@ -15767,6 +15942,255 @@ mod tests {
         assert_eq!(std::fs::read(&clean).unwrap(), b"{\"c\":3}\n");
         assert_eq!(std::fs::read(&latin).unwrap(), b"{\"s\":\"caf\xe9\"}\n");
         assert_eq!(std::fs::read(&temp).unwrap(), b"{'t': 1}\n");
+    }
+
+    #[test]
+    fn jsonl_fix_quarantine_moves_bad_lines_to_a_sidecar() {
+        let d = tempfile::tempdir().unwrap();
+        let original: &[u8] = b"{'a': 1,}\n{\"bad\": }\n{\"ok\": true}\nnot json\n";
+        let dirty = file(&d, "dirty.jsonl", original);
+        let clean = d.path().join("clean.jsonl");
+        let bad = d.path().join("bad.jsonl");
+        let clean_s = clean.to_string_lossy().into_owned();
+        let bad_s = bad.to_string_lossy().into_owned();
+        let bad_shown = display_path(Path::new(&bad_s));
+        let (code, out, err) = run_args(&[
+            "jsonl-fix",
+            &dirty,
+            "-o",
+            &clean_s,
+            "--quarantine",
+            &bad_s,
+            "--json",
+        ]);
+        assert_eq!((code, err.as_str()), (0, ""), "{out}");
+        let v: serde_json::Value = serde_json::from_str(out.trim()).unwrap();
+        assert_eq!(v["file"], display_path(Path::new(&dirty)));
+        assert_eq!(v["mode"], "copy");
+        assert_eq!(v["changed"], true);
+        assert_eq!(
+            (
+                v["lines"].clone(),
+                v["valid"].clone(),
+                v["repaired"].clone(),
+                v["unrepaired"].clone()
+            ),
+            (
+                serde_json::json!(4),
+                serde_json::json!(1),
+                serde_json::json!(1),
+                serde_json::json!(2)
+            )
+        );
+        assert_eq!(v["quarantine"], serde_json::json!(bad_shown));
+        assert_eq!(v["quarantined"], 2);
+        assert_eq!(v["problems"].as_array().unwrap().len(), 2);
+        assert_eq!(std::fs::read(&dirty).unwrap(), original);
+        assert_eq!(
+            std::fs::read(&clean).unwrap(),
+            b"{\"a\": 1}\n{\"ok\": true}\n"
+        );
+        let records: Vec<serde_json::Value> = std::fs::read_to_string(&bad)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(records.len(), 2);
+        assert_eq!(
+            (records[0]["line"].clone(), records[0]["at"].clone()),
+            (serde_json::json!(2), serde_json::json!(10))
+        );
+        assert_eq!(records[0]["text"], "{\"bad\": }");
+        assert!(records[0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("a value is missing after the key"));
+        assert_eq!(
+            (records[1]["line"].clone(), records[1]["at"].clone()),
+            (serde_json::json!(4), serde_json::json!(33))
+        );
+        assert_eq!(records[1]["text"], "not json");
+        assert!(!records[1]["message"].as_str().unwrap().is_empty());
+
+        // In place, the original is backed up and the bad line lives only in the sidecar.
+        let partial = file(&d, "partial.jsonl", b"{\"bad\": }\n{'a': 1}\n");
+        let bad2 = d.path().join("partial.bad.jsonl");
+        let bad2_s = bad2.to_string_lossy().into_owned();
+        let (code, out, err) = run_args(&[
+            "jsonl-fix",
+            &partial,
+            "--in-place",
+            "--bak",
+            "--quarantine",
+            &bad2_s,
+        ]);
+        assert_eq!((code, out.as_str()), (0, ""), "{err}");
+        assert!(
+            err.contains(&format!(
+                "quarantined: 1 line to {}",
+                display_path(Path::new(&bad2_s))
+            )),
+            "{err}"
+        );
+        assert_eq!(std::fs::read(&partial).unwrap(), b"{\"a\": 1}\n");
+        assert_eq!(
+            std::fs::read(format!("{partial}.bak")).unwrap(),
+            b"{\"bad\": }\n{'a': 1}\n"
+        );
+        let records: Vec<serde_json::Value> = std::fs::read_to_string(&bad2)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(records.len(), 1);
+        assert_eq!(
+            (records[0]["line"].clone(), records[0]["at"].clone()),
+            (serde_json::json!(1), serde_json::json!(0))
+        );
+        assert_eq!(records[0]["text"], "{\"bad\": }");
+
+        // A clean file leaves its bytes alone and still writes an empty sidecar, so a stale one
+        // cannot outlive the run that checked the file.
+        let ok = file(&d, "ok.jsonl", b"{\"ok\": 1}\n");
+        let bad3 = d.path().join("ok.bad.jsonl");
+        let bad3_s = bad3.to_string_lossy().into_owned();
+        std::fs::write(&bad3, b"stale\n").unwrap();
+        let (code, _, err) = run_args(&["jsonl-fix", &ok, "--in-place", "--quarantine", &bad3_s]);
+        assert_eq!(code, 0, "{err}");
+        assert_eq!(std::fs::read(&ok).unwrap(), b"{\"ok\": 1}\n");
+        assert_eq!(std::fs::read(&bad3).unwrap(), b"");
+
+        // A file whose only lines are bad becomes empty, and the sidecar carries them all.
+        let only_bad = file(&d, "only-bad.jsonl", b"{\"bad\": }\n");
+        let bad4 = d.path().join("only-bad.bad.jsonl");
+        let bad4_s = bad4.to_string_lossy().into_owned();
+        let (code, out, err) = run_args(&[
+            "jsonl-fix",
+            &only_bad,
+            "--in-place",
+            "--quarantine",
+            &bad4_s,
+        ]);
+        assert_eq!((code, out.as_str()), (0, ""), "{err}");
+        assert!(
+            err.contains(&format!(
+                "quarantined: 1 line to {}",
+                display_path(Path::new(&bad4_s))
+            )),
+            "{err}"
+        );
+        assert_eq!(std::fs::read(&only_bad).unwrap(), b"");
+        let records: Vec<serde_json::Value> = std::fs::read_to_string(&bad4)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0]["text"], "{\"bad\": }");
+    }
+
+    #[test]
+    #[allow(clippy::permissions_set_readonly_false)]
+    fn jsonl_fix_quarantine_refuses_unsafe_combinations_and_leaves_input_alone() {
+        let d = tempfile::tempdir().unwrap();
+        let original: &[u8] = b"{\"bad\": }\n{'a': 1}\n";
+        let dirty = file(&d, "dirty.jsonl", original);
+        let other = file(&d, "other.jsonl", b"{'b': 2}\n");
+        let bad = d.path().join("bad.jsonl");
+        let bad_s = bad.to_string_lossy().into_owned();
+        let clean = d.path().join("clean.jsonl");
+        let clean_s = clean.to_string_lossy().into_owned();
+        let missing = d.path().join("no-such-dir/bad.jsonl");
+        let missing_s = missing.to_string_lossy().into_owned();
+        for args in [
+            vec!["jsonl-fix", &dirty, "--quarantine", &bad_s],
+            vec!["jsonl-fix", &dirty, "--dry-run", "--quarantine", &bad_s],
+            vec![
+                "jsonl-fix",
+                &dirty,
+                &other,
+                "--in-place",
+                "--quarantine",
+                &bad_s,
+            ],
+            vec!["jsonl-fix", &dirty, "--in-place", "--quarantine", &dirty],
+            vec![
+                "jsonl-fix",
+                &dirty,
+                "-o",
+                &clean_s,
+                "--quarantine",
+                &clean_s,
+            ],
+            vec![
+                "jsonl-fix",
+                &dirty,
+                "-o",
+                &clean_s,
+                "--quarantine",
+                &missing_s,
+            ],
+            vec![
+                "jsonl-fix",
+                &dirty,
+                "--in-place",
+                "--quarantine",
+                &missing_s,
+            ],
+        ] {
+            let (code, out, err) = run_args(&args);
+            assert_eq!((code, out.as_str()), (2, ""), "{args:?}: {err}");
+            assert!(!err.is_empty(), "{args:?}");
+            assert_eq!(std::fs::read(&dirty).unwrap(), original, "{args:?}");
+            assert_eq!(std::fs::read(&other).unwrap(), b"{'b': 2}\n", "{args:?}");
+            assert!(!bad.exists(), "{args:?}");
+            assert!(!clean.exists(), "{args:?}");
+        }
+        assert!(std::fs::read_dir(d.path()).unwrap().all(|e| {
+            !e.unwrap()
+                .file_name()
+                .to_string_lossy()
+                .contains(".verilume.tmp")
+        }));
+        // A read-only sidecar is not replaced behind its mark either.
+        let ro_bad = file(&d, "ro-bad.jsonl", b"old\n");
+        let mut perms = std::fs::metadata(&ro_bad).unwrap().permissions();
+        perms.set_readonly(true);
+        std::fs::set_permissions(&ro_bad, perms).unwrap();
+        let ro_bad_s = ro_bad.clone();
+        let (code, out, err) = run_args(&[
+            "jsonl-fix",
+            &dirty,
+            "-o",
+            &clean_s,
+            "--quarantine",
+            &ro_bad_s,
+        ]);
+        assert_eq!((code, out.as_str()), (2, ""), "{err}");
+        assert!(err.contains("marked read-only"), "{err}");
+        assert_eq!(std::fs::read(&dirty).unwrap(), original);
+        assert_eq!(std::fs::read(&ro_bad).unwrap(), b"old\n");
+        assert!(!clean.exists());
+        let (code, out, err) = run_args(&[
+            "jsonl-fix",
+            &dirty,
+            "--in-place",
+            "--force",
+            "--quarantine",
+            &ro_bad_s,
+        ]);
+        assert_eq!((code, out.as_str()), (0, ""), "{err}");
+        assert_eq!(std::fs::read(&dirty).unwrap(), b"{\"a\": 1}\n");
+        let records: Vec<serde_json::Value> = std::fs::read_to_string(&ro_bad)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0]["text"], "{\"bad\": }");
+        let mut perms = std::fs::metadata(&ro_bad).unwrap().permissions();
+        perms.set_readonly(false);
+        std::fs::set_permissions(&ro_bad, perms).unwrap();
     }
 
     #[test]
