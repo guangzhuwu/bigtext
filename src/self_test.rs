@@ -22842,6 +22842,149 @@ r-2
                 )
             }),
         );
+        s(
+            "rows fixed copy: CSV quotes are repaired from Check rows",
+            Box::new(|app, c| {
+                let source = c.file("rows-fix-dirty.csv");
+                let target = c.file("rows-fix-copy.csv");
+                let fixture = concat!(
+                    "id,name,note\n",
+                    "1,ann,ok\n",
+                    "2,b\"ob,hi\n",
+                    "3,\"cy\"x,yo\n",
+                    "4,dan,\"open\n",
+                );
+                let want = concat!(
+                    "id,name,note\n",
+                    "1,ann,ok\n",
+                    "2,\"b\"\"ob\",hi\n",
+                    "3,cyx,yo\n",
+                    "4,dan,\"open\n\"",
+                );
+                let late = c.waited() > Duration::from_secs(15);
+                let leave = |app: &mut VerilumeApp| {
+                    if let Some(id) = app.problems.task.take() {
+                        if let Some(t) = app.tasks.iter().find(|t| t.id == id) {
+                            t.cancel.cancel();
+                        }
+                    }
+                    let ids: Vec<u64> = app
+                        .docs
+                        .iter()
+                        .filter(|d| {
+                            d.path.as_deref().is_some_and(|p| {
+                                crate::app::same_path(p, &source)
+                                    || crate::app::same_path(p, &target)
+                            })
+                        })
+                        .map(|d| d.id)
+                        .collect();
+                    for id in ids {
+                        app.close_tab(id, true);
+                    }
+                    app.problems.open = false;
+                    app.problems.numeric.clear();
+                    let _ = std::fs::remove_file(&target);
+                };
+                if c.first() {
+                    let _ = std::fs::remove_file(&target);
+                    if std::fs::write(&source, fixture).is_err() {
+                        return Step::Fail("the fixture could not be written".into());
+                    }
+                    app.open_path(source.clone());
+                    c.mark = 1;
+                    return Step::Wait;
+                }
+                if c.mark == 1 {
+                    let d = doc(app);
+                    if !d.is_ready() || d.table_state.dialect.is_none() {
+                        return if late {
+                            leave(app);
+                            Step::Fail("the CSV fixture never became a ready table".into())
+                        } else {
+                            Step::Wait
+                        };
+                    }
+                    app.check_rows();
+                    c.mark = 2;
+                    c.mark_now();
+                    return Step::Wait;
+                }
+                if c.mark == 2 {
+                    let Some(r) = doc(app).problems.as_ref() else {
+                        return if late {
+                            leave(app);
+                            Step::Fail("no check".into())
+                        } else {
+                            Step::Wait
+                        };
+                    };
+                    let g = r.data.lock().unwrap();
+                    if !g.done {
+                        return if late {
+                            drop(g);
+                            leave(app);
+                            Step::Fail("the check did not answer".into())
+                        } else {
+                            Step::Wait
+                        };
+                    }
+                    let quotes = g
+                        .checked
+                        .problems
+                        .iter()
+                        .filter(|p| {
+                            matches!(
+                                p.kind,
+                                verilume::csv_check::Kind::StrayQuote { .. }
+                                    | verilume::csv_check::Kind::Unclosed { .. }
+                            )
+                        })
+                        .count();
+                    drop(g);
+                    if quotes == 0 {
+                        leave(app);
+                        return Step::Fail("the dirty fixture had no quote problem".into());
+                    }
+                    app.save_fixed_csv_copy_to(source.clone());
+                    let refused = app.test_take_error().is_some()
+                        && app.problems.task.is_none()
+                        && doc(app)
+                            .path
+                            .as_deref()
+                            .is_some_and(|p| crate::app::same_path(p, &source));
+                    if !refused {
+                        leave(app);
+                        return Step::Fail(
+                            "saving the fixed copy over its source was not refused".into(),
+                        );
+                    }
+                    app.save_fixed_csv_copy_to(target.clone());
+                    c.mark = 3;
+                    c.mark_now();
+                    return Step::Wait;
+                }
+                if app.problems.task.is_some() {
+                    return if late {
+                        leave(app);
+                        Step::Fail("the fixed copy did not finish".into())
+                    } else {
+                        Step::Wait
+                    };
+                }
+                if let Some(e) = app.test_take_error() {
+                    leave(app);
+                    return Step::Fail(format!("the fixed copy failed: {e}"));
+                }
+                let got = std::fs::read(&target).unwrap_or_default();
+                let unchanged = std::fs::read(&source).is_ok_and(|b| b == fixture.as_bytes());
+                leave(app);
+                check(
+                    got == want.as_bytes() && unchanged,
+                    format!("fixed copy matches {got:?}, source unchanged {unchanged}"),
+                )
+            }),
+        );
         s("open excel.csv", open_step("excel.csv"));
         s(
             "a table after Excel's sep=; line and a comment, with its header",

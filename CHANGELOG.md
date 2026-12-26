@@ -22,6 +22,12 @@ Current release notes and downloads live in
   trailing newline differently, while the CLI tests failed on record and fixture field counts.
   Reverse mutation: making `wrong_quotes` return `None` fails 8 of 9 csv-fix tests, and dropping
   the `unrepaired` counter fails the field-count test. Green: 4 unit and 5 CLI tests pass.
+- **Fixed CSV / TSV copy from Check rows**: **Save fixed copy…** in the Check rows panel writes a
+  separate repaired copy when rows have a stray or unclosed quote, using the same streaming quote
+  repair as `csv-fix`, refusing to overwrite a file that is open and leaving the source untouched.
+  Red before wiring: the focused self-test failed because saving over the open source was not
+  refused. Reverse mutation: refusing every output while a file is open fails the step with the
+  open-file error. Green: full gates pass: lib 1216, bins 368, self-test 494 passed and 49 skipped.
 - **Batch totals in `keydiff` and `eval-check` JSON**: `keydiff --json` and `eval-check --json`
   batches now close with the same `{"status":"total","files","clean","with_findings","skipped",
   "failed","findings"}` record as `schema` and `shapediff`, after the per-pair or per-file totals.

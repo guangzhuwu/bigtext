@@ -1130,7 +1130,9 @@ keyboard shortcuts.
   `--header` and `--no-header` describe the table, and `--dry-run`, guarded `--in-place` (`--bak`,
   `--force`), batches (`FILE...` or `-r DIR` with `--names` and `--except`) and `--json` records
   with a closing total follow `jsonl-fix`; exit code 0 means every record has the table's field
-  count afterwards, 1 means any still differs and 2 an error or a failed file.
+  count afterwards, 1 means any still differs and 2 an error or a failed file. **Save fixed
+  copy…** in **Check rows…** writes the same repaired copy from the window for the CSV / TSV
+  document being checked, refusing to overwrite a file that is open.
 - **Evaluation-set near-duplicate and leakage check**: `verilume-cli eval-check EVAL`
   checks JSON Lines evaluation records for near-duplicates, and `--against TRAIN` names the
   evaluation records that also appear in a training file. The text is read from `messages`,
@@ -1598,7 +1600,8 @@ keyboard shortcuts.
   under the table; a bar filters the rows to it.
 - **Check rows…** (a column's menu, or View → View mode → Check table rows…): every record with another field
   count, a stray or unclosed quote, a control character or text in a number column, listed under
-  the table with its line; **Save rows…** writes them to a file.
+  the table with its line; **Save rows…** writes them to a file, and **Save fixed copy…** repairs
+  stray and unclosed quotes into a separate copy without changing the source.
 - **More table tools**: **Group rows by this column…** (counts, with sums of another column),
   **Filter rows by conditions…** (several conditions at once), and export as JSON, JSON Lines,
   Markdown or Excel (.xlsx).

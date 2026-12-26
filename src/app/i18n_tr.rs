@@ -984,6 +984,10 @@ pub static TR: &[(&str, &str)] = &[
         "Fixed copy written to {file}: {valid} already valid, {repaired} repaired, {unrepaired} unrepaired.",
         "Düzeltilmiş kopya {file} konumuna yazıldı: {valid} zaten geçerli, {repaired} düzeltildi, {unrepaired} düzeltilmedi.",
     ),
+    (
+        "Fixed copy written to {file}: {records} records, {repaired} fields repaired, {unrepaired} unrepaired.",
+        "Düzeltilmiş kopya {file} konumuna yazıldı: {records} kayıt, {repaired} alan düzeltildi, {unrepaired} düzeltilmedi.",
+    ),
     ("Save clean copy…", "Temiz kopyayı kaydet…"),
     (
         "Clean copy written to {file}: {kept} lines kept, {dropped} records dropped.",

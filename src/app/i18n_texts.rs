@@ -1219,6 +1219,11 @@ pub static TEXTS: &[[&str; 3]] = &[
         "Исправленная копия записана в {file}: уже верных {valid}, исправлено {repaired}, не исправлено {unrepaired}.",
         "Tuzatilgan nusxa {file} fayliga yozildi: {valid} allaqachon to'g'ri, {repaired} tuzatildi, {unrepaired} tuzatilmadi.",
     ],
+    [
+        "Fixed copy written to {file}: {records} records, {repaired} fields repaired, {unrepaired} unrepaired.",
+        "Исправленная копия записана в {file}: записей {records}, исправлено полей {repaired}, не исправлено {unrepaired}.",
+        "Tuzatilgan nusxa {file} fayliga yozildi: {records} yozuv, {repaired} maydon tuzatildi, {unrepaired} tuzatilmadi.",
+    ],
     ["Save clean copy…", "Сохранить очищенную копию…", "Tozalangan nusxani saqlash…"],
     ["Clean copy written to {file}: {kept} lines kept, {dropped} records dropped.", "Очищенная копия записана в {file}: оставлено строк {kept}, удалено записей {dropped}.", "Tozalangan nusxa {file} fayliga yozildi: {kept} qator saqlandi, {dropped} yozuv olib tashlandi."],
     ["The clean copy would overwrite a file it was read from. Choose another file.", "Очищенная копия перезаписала бы файл, из которого читалась. Выберите другой файл.", "Tozalangan nusxa o'qilgan faylni ustiga yozadi. Boshqa fayl tanlang."],

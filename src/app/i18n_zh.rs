@@ -975,6 +975,10 @@ pub static ZH: &[(&str, &str)] = &[
         "Fixed copy written to {file}: {valid} already valid, {repaired} repaired, {unrepaired} unrepaired.",
         "已写入修复副本 {file}：{valid} 行原本有效，修复 {repaired} 行，未修复 {unrepaired} 行。",
     ),
+    (
+        "Fixed copy written to {file}: {records} records, {repaired} fields repaired, {unrepaired} unrepaired.",
+        "已写入修复副本 {file}：{records} 条记录，修复 {repaired} 个字段，未修复 {unrepaired} 条。",
+    ),
     ("Save clean copy…", "保存清理副本…"),
     (
         "Clean copy written to {file}: {kept} lines kept, {dropped} records dropped.",

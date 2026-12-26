@@ -985,6 +985,10 @@ pub static ES: &[(&str, &str)] = &[
         "Fixed copy written to {file}: {valid} already valid, {repaired} repaired, {unrepaired} unrepaired.",
         "Copia corregida guardada en {file}: {valid} ya válidas, {repaired} corregidas, {unrepaired} sin corregir.",
     ),
+    (
+        "Fixed copy written to {file}: {records} records, {repaired} fields repaired, {unrepaired} unrepaired.",
+        "Copia corregida escrita en {file}: {records} registros, {repaired} campos corregidos, {unrepaired} sin corregir.",
+    ),
     ("Save clean copy…", "Guardar copia limpia…"),
     (
         "Clean copy written to {file}: {kept} lines kept, {dropped} records dropped.",

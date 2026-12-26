@@ -191,6 +191,8 @@ totals; a failed file still goes to stderr and is counted. It goes with `--dry-r
 `--in-place`, because repaired lines written to stdout leave no room for the report.
 **Save fixed copy…**
 in Check JSON writes the same result from the window for the JSON Lines document being checked.
+**Save fixed copy…** in Check rows does the same for CSV / TSV when a stray or unclosed quote was
+found, refusing to overwrite a file that is open.
 `csv-fix FILE...` repairs the quote syntax of a CSV / TSV file, record by record and streaming: a
 quote inside an unquoted field, text after a field's closing quote and a quoted field left open at
 the end of the file are written again so each reads back as the same value, encoded in the file's

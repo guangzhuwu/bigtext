@@ -2,11 +2,13 @@
 //! with another field count, a stray or unclosed quote, a control character, or text in a
 //! number column; click one to go there, or save them all to a file.
 
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use verilume::csv;
 use verilume::csv_check::{self, Checked, Kind, Problem};
+use verilume::csv_fix;
 use verilume::jobs::{self, CancelToken, Progress, Throttle};
 
 use super::filter_panel::{file_name, fmt_count};
@@ -40,6 +42,8 @@ pub struct ProblemsUi {
     pub open: bool,
     /// Columns (1-based, comma-separated) whose values must be numbers.
     pub numeric: String,
+    /// The save task for a fixed copy, while one is running.
+    pub task: Option<u64>,
 }
 
 /// What is wrong with a record, for the list.
@@ -62,6 +66,81 @@ pub fn describe(k: Kind) -> String {
 }
 
 impl VerilumeApp {
+    /// Asks for a destination and saves a copy of the checked table with its quote syntax repaired.
+    pub(crate) fn save_fixed_csv_copy(&mut self) {
+        if self.problems.task.is_some() {
+            return;
+        }
+        let name = self
+            .docs
+            .get(self.active)
+            .and_then(|d| d.path.as_ref())
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str())
+            .map(|n| format!("fixed-{n}"))
+            .unwrap_or_else(|| "fixed.csv".to_string());
+        let Some(target) = self.pick_output_file(tr("Save fixed copy…"), &name) else {
+            return;
+        };
+        self.save_fixed_csv_copy_to(target);
+    }
+
+    /// Writes the checked table to a new file with its stray and unclosed quotes repaired, at a
+    /// path the caller names so a test can reach the writer without the save dialog.
+    pub(crate) fn save_fixed_csv_copy_to(&mut self, target: PathBuf) {
+        if self.problems.task.is_some() {
+            return;
+        }
+        let (snap, dialect, header) = {
+            let Some(d) = self.docs.get(self.active) else {
+                return;
+            };
+            let Some(r) = d.problems.as_ref() else {
+                return;
+            };
+            let g = r.data.lock().unwrap();
+            if !g.done || g.error.is_some() || r.version != d.version {
+                return;
+            }
+            let Some(dialect) = d.table_state.dialect else {
+                return;
+            };
+            (d.buf.snapshot(), dialect, d.table_state.header)
+        };
+        if self.docs.iter().any(|other| {
+            other
+                .path
+                .as_deref()
+                .is_some_and(|p| super::same_path(p, &target))
+        }) {
+            self.error = Some(tr("That file is open in Verilume. Choose another file.").into());
+            return;
+        }
+        let id = self.spawn_task(
+            tr("Saving").into(),
+            move |progress: &Progress, cancel: &CancelToken| {
+                tasks::write_via_temp(&target, |w| {
+                    let Some(report) =
+                        csv_fix::fix_to(&snap, dialect, header, w, cancel, Some(progress))?
+                    else {
+                        return Ok(None);
+                    };
+                    Ok(Some(trf(
+                        "Fixed copy written to {file}: {records} records, {repaired} \
+                         fields repaired, {unrepaired} unrepaired.",
+                        &[
+                            ("file", &file_name(&target)),
+                            ("records", &fmt_count(report.records)),
+                            ("repaired", &fmt_count(report.repaired)),
+                            ("unrepaired", &fmt_count(report.unrepaired)),
+                        ],
+                    )))
+                })
+            },
+        );
+        self.problems.task = Some(id);
+    }
+
     /// Checks the active table's rows in the background and shows the problems panel.
     pub(crate) fn check_rows(&mut self) {
         let numeric: Vec<usize> = self
@@ -129,8 +208,10 @@ impl VerilumeApp {
 
     pub(super) fn problems_panel(&mut self, ui: &mut egui::Ui) {
         let font = egui::FontId::monospace(self.settings.font_size.min(14.0));
-        let (mut close, mut rerun, mut save, mut jump) = (false, false, false, None);
+        let (mut close, mut rerun, mut save, mut fixed, mut jump) =
+            (false, false, false, false, None);
         let mut numeric = self.problems.numeric.clone();
+        let save_busy = self.problems.task.is_some();
         {
             let Some(d) = self.docs.get(self.active) else {
                 return;
@@ -139,6 +220,12 @@ impl VerilumeApp {
             let g = r.data.lock().unwrap();
             let stale = r.version != d.version;
             let n = g.checked.problems.len();
+            let has_quote_problem = g
+                .checked
+                .problems
+                .iter()
+                .any(|p| matches!(p.kind, Kind::StrayQuote { .. } | Kind::Unclosed { .. }));
+            let can_fix = g.done && !stale && g.error.is_none() && has_quote_problem;
             ui.horizontal(|ui| {
                 if g.done && g.error.is_none() {
                     ui.strong(trf(
@@ -205,6 +292,12 @@ impl VerilumeApp {
                     {
                         save = true;
                     }
+                    if can_fix {
+                        let btn = egui::Button::new(tr("Save fixed copy…")).small();
+                        if ui.add_enabled(!save_busy, btn).clicked() {
+                            fixed = true;
+                        }
+                    }
                 });
             });
             if let Some(e) = &g.error {
@@ -260,6 +353,9 @@ impl VerilumeApp {
         }
         if save {
             self.save_problem_rows();
+        }
+        if fixed {
+            self.save_fixed_csv_copy();
         }
     }
 
