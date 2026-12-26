@@ -1102,8 +1102,9 @@ keyboard shortcuts.
   infinities, single-quoted strings and objects whose bare keys are identifiers, raw control
   characters, `\'` and `\xHH` escapes and per-line byte order marks, while valid and blank lines
   are copied byte for byte and an unfixable line stays as it was; `verilume-cli jsonl-fix FILE...
-  [-o OUT | --in-place [--bak] [--force] | --dry-run]` does the same in the console, reports the
-  fixes and lines still invalid on stderr, and exits 1 when any line remains invalid. Writing in
+  [-o OUT | --in-place [--bak] [--force] | --dry-run] [--json]` does the same in the console,
+  reports the fixes and lines still invalid on stderr, and exits 1 when any line remains
+  invalid. Writing in
   place goes through a temporary copy and refuses a read-only file or one another program changed
   during the run unless `--force` is given (`--bak` keeps the old copy). `--dry-run` reports the
   same counts and lists without writing anything, over one file or a whole folder. A batch of
@@ -1111,7 +1112,9 @@ keyboard shortcuts.
   one run; `--dry-run` previews the batch without touching a file; Verilume's own work files
   (`.verilume.tmp`, `.bigtext.tmp`, `.bak.tmp`, `.bak`) are skipped, a file that fails is
   reported while the rest continue, each changed or still-invalid file is named, and a closing
-  totals line counts files and fixes; exit code 2 means a file failed.
+  totals line counts files and fixes; exit code 2 means a file failed. `--json` writes the same
+  counts as one record per file and, for a batch, a closing total record on stdout, and goes with
+  `--dry-run` or `--in-place`.
   `verilume-cli validate FILE...` or `validate -r DIR [--names PAT] [--except PAT]` checks a batch
   the same way: every file is checked as the kind it looks like (CSV / TSV, JSON or JSON Lines,
   with `--chat` for chat records), each problem carries its file name in front, a file that cannot

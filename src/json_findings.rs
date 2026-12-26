@@ -1,5 +1,6 @@
 //! JSON findings as JSON records: the single wording the command line writes for `schema --json`,
-//! `shapediff --json` and `keydiff --json`, and the window exports, so the two cannot disagree.
+//! `shapediff --json`, `keydiff --json` and `jsonl-fix --json`, and the window exports, so the
+//! two cannot disagree.
 
 use std::path::Path;
 
@@ -7,6 +8,7 @@ use serde_json::{json, Value};
 
 use crate::file::display_path;
 use crate::json_fields::{Drift, Fields, ShapeDiff};
+use crate::json_fix::{FixCounts, FixReport};
 use crate::keydiff::{Finding, Stats, Status};
 use crate::near_dup;
 
@@ -176,6 +178,64 @@ pub fn eval_check_total_record(
         },
         "matches": report.findings.len(),
         "capped": report.capped,
+    })
+}
+
+/// What a JSON Lines syntax repair fixed, by kind, as one object.
+fn fix_counts(f: &FixCounts) -> Value {
+    json!({
+        "trailing_comma": f.trailing_comma,
+        "python_literal": f.python_literal,
+        "js_literal": f.js_literal,
+        "non_finite": f.non_finite,
+        "single_quote": f.single_quote,
+        "unquoted_key": f.unquoted_key,
+        "control_char": f.control_char,
+        "bad_escape": f.bad_escape,
+        "bom": f.bom,
+    })
+}
+
+/// One `jsonl-fix --json` record: what the repair found and did to one file, whether it wrote the
+/// file (`in-place`) or only read it (`preview`).
+pub fn jsonl_fix_record(path: &Path, mode: &str, changed: bool, report: &FixReport) -> Value {
+    json!({
+        "file": display_path(path),
+        "mode": mode,
+        "changed": changed,
+        "lines": report.lines,
+        "valid": report.valid,
+        "repaired": report.repaired,
+        "unrepaired": report.unrepaired,
+        "fixes": fix_counts(&report.fixes),
+        "problems": report.problems.iter().map(|p| json!({
+            "line": p.line, "at": p.at, "message": p.message })).collect::<Vec<_>>(),
+        "capped": report.capped,
+    })
+}
+
+/// The closing `jsonl-fix --json` record of a batch: the file counts and the totals of the files
+/// that were read.
+pub fn jsonl_fix_total_record(
+    files: usize,
+    changed: u64,
+    unchanged: u64,
+    skipped: u64,
+    failed: u64,
+    totals: &FixReport,
+) -> Value {
+    json!({
+        "status": "total",
+        "files": files,
+        "changed": changed,
+        "unchanged": unchanged,
+        "skipped": skipped,
+        "failed": failed,
+        "lines": totals.lines,
+        "valid": totals.valid,
+        "repaired": totals.repaired,
+        "unrepaired": totals.unrepaired,
+        "fixes": fix_counts(&totals.fixes),
     })
 }
 

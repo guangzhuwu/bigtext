@@ -109,8 +109,8 @@ verilume-cli validate FILE [--as csv|json|jsonl] [--numeric 3,5] [--chat]  malfo
                                                                 --chat: JSON Lines as chat records
 verilume-cli validate -r DIR [--names PAT] [--except PAT] [--as csv|json|jsonl] [--numeric 3,5] [--chat]
                                                                 a folder checked file by file, with totals
-verilume-cli jsonl-fix FILE... [-o OUT | --in-place [--bak] [--force] | --dry-run]  dirty JSON Lines syntax repaired line by line
-verilume-cli jsonl-fix -r DIR [--names PAT] [--except PAT] [--in-place [--bak] [--force] | --dry-run]
+verilume-cli jsonl-fix FILE... [-o OUT | --in-place [--bak] [--force] | --dry-run] [--json]  dirty JSON Lines syntax repaired line by line
+verilume-cli jsonl-fix -r DIR [--names PAT] [--except PAT] [--in-place [--bak] [--force] | --dry-run] [--json]
                                                                 JSON Lines batch repaired in place or previewed
 verilume-cli eval-check EVAL [--against TRAIN] [--field PATH] [--threshold 0.8] [--top N]
                                                                 [--keep OUT] [--keep-train OUT] [-o OUT]
@@ -180,7 +180,13 @@ without touching a file, `-o` has no meaning for a batch, files of Verilume's ow
 or written is reported while the run goes on. In a batch the report goes to stderr with each
 changed or still-invalid file by name and then the totals; the exit code is 0 when every line is
 valid after the run, 1 when any line is still invalid, and 2 for an error or a failed file. The
-counts of a `--dry-run` batch say what would change without touching a file. **Save fixed copy…**
+counts of a `--dry-run` batch say what would change without touching a file. `--json` writes the
+report as JSON records on stdout instead of text on stderr: one record per file naming its file,
+`mode` (`preview` or `in-place`), whether it `changed`, line counts, `fixes` by kind and
+`problems`, and for a batch a closing `{"status":"total",...}` record with the file counts and
+totals; a failed file still goes to stderr and is counted. It goes with `--dry-run` or
+`--in-place`, because repaired lines written to stdout leave no room for the report.
+**Save fixed copy…**
 in Check JSON writes the same result from the window for the JSON Lines document being checked.
 `eval-check EVAL` reads an evaluation set in JSON Lines and names records that repeat or nearly
 repeat an earlier record; with `--against TRAIN` it names evaluation records that also appear in
