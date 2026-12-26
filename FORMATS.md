@@ -538,8 +538,12 @@ and `findings` is the total of the three finding arrays before `--top` cuts each
 10). Each `missing` entry is `{"path","records"}` for a field some records lack, rarest first,
 with how many records held it; each `mixed` entry is `{"path","types"}` with the kinds joined
 by ` | `; each `clashes` entry is `{"a","b","edits"}` for two names under one parent that read as
-each other misspelled. A batch writes a record per file and its totals to stderr. The exit code
-is 0 when no finding is reported, 1 when any is, and 2 on an error or a failed file.
+each other misspelled. A batch writes a record per file and then a closing
+`{"status":"total","files","clean","with_findings","skipped","failed","findings"}` record:
+`files` counts the files named or reached, `clean` the ones with no finding, `with_findings` the
+ones with any, `skipped` Verilume work files, `failed` files that could not be read, and
+`findings` the total. The same totals go to stderr. The exit code is 0 when no finding is
+reported, 1 when any is, and 2 on an error or a failed file.
 
 `shapediff BEFORE AFTER [--top N] [--json]` and `shapediff --against REF FILE... [--top N]
 [--json]` print one record per comparison: `{"first","second","records","fields","dropped",
@@ -550,8 +554,10 @@ has the same shape for a field only the second holds; each `kinds` entry is `{"p
 "to"}` for a field both hold whose kinds changed; each `optional` entry is `{"path","from",
 "to"}` for a field held by every record on one side only, with each side's `[seen,records]`
 pair. `findings` is the total of the four arrays before `--top` cuts each list (default 10). A
-batch writes one record per comparison and its totals to stderr. The exit code is 0 when the
-shapes agree, 1 when any finding is reported, and 2 on an error or a failed file.
+batch writes one record per comparison and then a closing
+`{"status":"total","files","clean","with_findings","skipped","failed","findings"}` record with
+the same meanings as the one `schema` writes and the same totals on stderr. The exit code is 0
+when the shapes agree, 1 when any finding is reported, and 2 on an error or a failed file.
 
 `keydiff BEFORE AFTER [--key F[,F...]] [--patch OUT] [--json]` writes one finding record for
 each changed, removed or added key and then a total record; a batch (`--against BEFORE FILE...`)

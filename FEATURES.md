@@ -1517,7 +1517,8 @@ keyboard shortcuts.
   `-r DIR [--names PAT] [--except PAT]` reaches, are audited in one run: Verilume work files are
   skipped, a file that cannot be read is named while the rest continue, and closing counts on
   stderr say how many files were clean, had findings, were skipped or failed, with the total
-  findings listed; exit code 2 means a file failed.
+  findings listed; `--json` closes the batch with a `{"status":"total",...}` record of the same
+  counts and findings; exit code 2 means a file failed.
 - **`verilume-cli shapediff BEFORE AFTER`** compares two corpora of records instead of two
   documents, which is the check a repaired file passes after a round: the fields the second no
   longer has, the fields it grew, the fields whose kinds changed, and the field every record
@@ -1530,8 +1531,8 @@ keyboard shortcuts.
   by `--except`) is compared against `REF`'s shape in one run: each report names the file and the
   reference, work files are skipped, a file that cannot be read is named while the rest continue,
   and closing counts on stderr give the files and total findings; `--json` writes one record per
-  file. `-o` writes one comparison and is refused for a batch, and the exit code is 2 when a file
-  failed.
+  file and closes with a `{"status":"total",...}` record of the same counts and findings. `-o`
+  writes one comparison and is refused for a batch, and the exit code is 2 when a file failed.
 - **`verilume-cli keydiff BEFORE AFTER [--key F[,F...]] [--patch OUT]`** pairs JSON Lines *records*
   the way `diff-table` pairs rows: both files are bucketed on the field they are keyed on, so the
   order of the records and the order of the fields inside one do not matter, and a record whose

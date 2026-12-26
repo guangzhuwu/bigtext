@@ -57,6 +57,27 @@ pub fn shapediff_record(
     })
 }
 
+/// The closing `schema --json` or `shapediff --json` batch record: the file counts and the
+/// findings of the files that were read. The findings count is before `--top` cuts each record.
+pub fn check_batch_total_record(
+    files: usize,
+    clean: u64,
+    with_findings: u64,
+    skipped: u64,
+    failed: u64,
+    findings: u64,
+) -> Value {
+    json!({
+        "status": "total",
+        "files": files,
+        "clean": clean,
+        "with_findings": with_findings,
+        "skipped": skipped,
+        "failed": failed,
+        "findings": findings,
+    })
+}
+
 /// One `keydiff --json` finding: the key, what each field did, and the patch that says the same
 /// thing the way `repair --merge-patch` reads it.
 pub fn keydiff_finding_record(f: &Finding) -> Value {

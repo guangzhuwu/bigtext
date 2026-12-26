@@ -10216,6 +10216,17 @@ fn cmd_schema(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> Res<
             }
         }
         if batch {
+            if json() {
+                let rec = crate::json_findings::check_batch_total_record(
+                    files.len(),
+                    clean,
+                    dirty,
+                    skipped,
+                    failed,
+                    found as u64,
+                );
+                writeln!(w, "{rec}")?;
+            }
             writeln!(
                 err,
                 "files: {} (clean {clean}, findings {dirty}, skipped {skipped}, failed {failed})",
@@ -10406,6 +10417,17 @@ fn cmd_shapediff(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> R
                 writeln!(err, "{m}")?;
             }
         }
+    }
+    if as_json {
+        let rec = crate::json_findings::check_batch_total_record(
+            files.len(),
+            clean,
+            dirty,
+            skipped,
+            failed,
+            listed,
+        );
+        writeln!(out, "{rec}")?;
     }
     writeln!(
         err,
@@ -17400,11 +17422,18 @@ mod tests {
             format!("file: {same}\nrecords: 2\nfields: 2\nfile: {rec}\nrecords: 3\nfields: 7\n  not in every record: explaintion (1 of 3), explanation (2 of 3), user (2 of 3)\n  more than one kind of value: score (string | number)\n  names that read as each other misspelled: explanation, explaintion (2 edits)\n")
         );
         let both = run_args(&["schema", &same, &rec, "--json"]).1;
-        let lines: Vec<&str> = both.lines().collect();
-        assert_eq!(lines.len(), 2);
+        let recs: Vec<serde_json::Value> = both
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(recs.len(), 3, "{both}");
+        assert_eq!(recs[1]["findings"], serde_json::json!(5));
         assert_eq!(
-            serde_json::from_str::<serde_json::Value>(lines[1].trim_end()).unwrap()["findings"],
-            serde_json::json!(5)
+            recs[2],
+            serde_json::json!({
+                "status": "total", "files": 2, "clean": 1, "with_findings": 1,
+                "skipped": 0, "failed": 0, "findings": 5,
+            })
         );
         assert_eq!(run_args(&["schema"]).0, 2);
         assert_eq!(run_args(&["schema", &rec, "--top", "x"]).0, 2);
@@ -17466,11 +17495,21 @@ mod tests {
             "--json",
         ]);
         assert_eq!(code, 1, "{err}");
-        let lines: Vec<&str> = out.lines().collect();
-        assert_eq!(lines.len(), 2);
+        let recs: Vec<serde_json::Value> = out
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(recs.len(), 3, "{out}");
         assert_eq!(
-            serde_json::from_str::<serde_json::Value>(lines[0]).unwrap()["file"],
+            recs[0]["file"],
             serde_json::json!(display_path(Path::new(&a)))
+        );
+        assert_eq!(
+            recs[2],
+            serde_json::json!({
+                "status": "total", "files": 3, "clean": 1, "with_findings": 1,
+                "skipped": 1, "failed": 0, "findings": 2,
+            })
         );
         assert_eq!(
             err,
@@ -17696,14 +17735,23 @@ mod tests {
             .lines()
             .map(|l| serde_json::from_str(l).unwrap())
             .collect();
-        assert_eq!(recs.len(), 2, "{out}");
-        assert!(recs.iter().all(|r| r["first"] == serde_json::json!(ref_s)));
-        assert!(recs
+        assert_eq!(recs.len(), 3, "{out}");
+        assert!(recs[..2]
+            .iter()
+            .all(|r| r["first"] == serde_json::json!(ref_s)));
+        assert!(recs[..2]
             .iter()
             .any(|r| r["second"] == serde_json::json!(clean_s) && r["findings"] == 0));
-        assert!(recs
+        assert!(recs[..2]
             .iter()
             .any(|r| r["second"] == serde_json::json!(drift_s) && r["findings"] == 3));
+        assert_eq!(
+            recs[2],
+            serde_json::json!({
+                "status": "total", "files": 4, "clean": 1, "with_findings": 1,
+                "skipped": 1, "failed": 1, "findings": 3,
+            })
+        );
         assert!(
             err.ends_with("files: 4 (clean 1, findings 1, skipped 1, failed 1)\nfindings: 3\n"),
             "{err}"

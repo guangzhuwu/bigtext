@@ -218,8 +218,10 @@ one file, so a batch refuses them, and the exit code is 2 when any file failed.
 the run, with its counts, the fields its records gained or lost, and every change — except that a
 repair refused by rounds that disagree writes one `{"disagree": …}` record for every field the rounds
 said differently, its `said` array naming each round's file, line and value (a round that takes the
-field out says `remove`), and then the error that counts them; on `schema` it is one record per file, on
-`shapediff` one record for the pair, on `keydiff` one record for each finding and then the totals;
+field out says `remove`), and then the error that counts them; on `schema` it is one record per
+file and, for a batch, a closing total record, on `shapediff` one record for the pair or, for a
+batch, one per comparison and a closing total record, on `keydiff` one record for each finding
+and then the totals;
 on `jsonl-fix` one record per file and, for a batch, a closing total record;
 on `eval-check` one record for each matching pair and then the totals (with `--keep` or
 `--keep-train`, the totals carry a `clean` or `clean_train` object naming the output and its
@@ -423,7 +425,8 @@ named once, with its parent. `--top N` lists N of each kind (10); `--json` gives
 and `stats --fields` writes the whole census as CSV without judging it. Several files, or every file
 `-r DIR` reaches (`--names`/`--except`), are audited in one run: Verilume's work files are skipped,
 a file that cannot be read is named on stderr while the rest continue, and closing counts on stderr
-say how many files were clean, had findings, were skipped or failed, with the total findings listed.
+say how many files were clean, had findings, were skipped or failed, with the total findings listed;
+`--json` closes the batch with a `{"status":"total",...}` record of the same counts and findings.
 The exit code is 2 when any file failed, 1 when any file has a finding and 0 otherwise.
 `shapediff BEFORE AFTER` compares two corpora of records rather than two documents, which is the
 check a repaired file passes after a round: the fields the second file no longer has, the fields it
@@ -437,8 +440,9 @@ and 1 when they do not. With `--against REF`, every `FILE` or every file `-r DIR
 (limited by `--names`, cleared by `--except`) is compared against `REF`'s shape in one run: each
 report names the file and the reference, work files are skipped, a file that cannot be read is
 named on stderr while the rest continue, and closing counts give the clean, finding, skipped and
-failed files and the total findings. `--json` writes one record per file. `-o` writes one
-comparison, so a batch refuses it, and the exit code is 2 when a file failed.
+failed files and the total findings. `--json` writes one record per file and closes with a
+`{"status":"total",...}` record of the same counts and findings. `-o` writes one comparison, so a
+batch refuses it, and the exit code is 2 when a file failed.
 `keydiff BEFORE AFTER` reads the same two corpora *record by record* instead of field by field,
 which is the question a repair round leaves behind: which records did the corrections touch, and
 which field of each. Both files are bucketed on the key their records hold (`--key id`, or a comma

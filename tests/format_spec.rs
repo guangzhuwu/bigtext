@@ -1385,6 +1385,18 @@ fn finding_commands_print_documented_json_and_exit_codes() {
     );
     let log = put(d.path(), "app.log", "2024-05-01 10:00:00 INFO start\n");
     assert_eq!(run(&["schema", &log, "--json"]).0, 2);
+    let (code, out, err) = run(&["schema", &clean, &rec, "--json"]);
+    assert_eq!(code, 1, "{err}");
+    let recs: Vec<Value> = out.lines().map(one_json).collect();
+    assert_eq!(recs.len(), 3, "{out}");
+    assert_eq!(recs[0]["findings"], 0);
+    assert_eq!(
+        recs[2],
+        json!({
+            "status": "total", "files": 2, "clean": 1, "with_findings": 1,
+            "skipped": 0, "failed": 0, "findings": 5,
+        })
+    );
 
     let before = put(
         d.path(),
@@ -1430,6 +1442,17 @@ fn finding_commands_print_documented_json_and_exit_codes() {
     let (code, out, err) = run(&["shapediff", &before, &before, "--json"]);
     assert_eq!(code, 0, "{err}");
     assert_eq!(one_json(&out)["findings"], 0);
+    let (code, out, err) = run(&["shapediff", "--against", &before, &after, &before, "--json"]);
+    assert_eq!(code, 1, "{err}");
+    let recs: Vec<Value> = out.lines().map(one_json).collect();
+    assert_eq!(recs.len(), 3, "{out}");
+    assert_eq!(
+        recs[2],
+        json!({
+            "status": "total", "files": 2, "clean": 1, "with_findings": 1,
+            "skipped": 0, "failed": 0, "findings": 5,
+        })
+    );
 
     let a = put(
         d.path(),
@@ -1706,6 +1729,10 @@ fn formats_document_names_every_fixture_and_the_contract_fields() {
         "`bad_escape`",
         "`bom`",
         "`problems`",
+        "`files`",
+        "`clean`",
+        "`with_findings`",
+        "`failed`",
     ] {
         assert!(
             findings.contains(word),

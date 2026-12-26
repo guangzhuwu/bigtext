@@ -10,6 +10,11 @@ Current release notes and downloads live in
 
 ### Added
 
+- **Batch totals in `schema` and `shapediff` JSON**: `schema --json` and `shapediff --json`
+  batches now close with a `{"status":"total","files","clean","with_findings","skipped","failed",
+  "findings"}` record, matching `jsonl-fix` and `keydiff`, and FORMATS.md documents it. Red: the
+  batch tests read two records where they now expect three; green after the total record was
+  added; dropping the shapediff total fails the contract test again.
 - **JSON contracts for finding commands**: FORMATS.md now documents the JSON records and exit
   codes of `schema`, `shapediff`, `keydiff` and `jsonl-fix`, member by member, and the contract
   test runs each command to hold those records to the document; USAGE.md lists `--json` in
