@@ -197,7 +197,7 @@ fn fix_counts(f: &FixCounts) -> Value {
 }
 
 /// One `jsonl-fix --json` record: what the repair found and did to one file, whether it wrote the
-/// file (`in-place`) or only read it (`preview`).
+/// file (`in-place`), wrote a copy (`copy`) or only read it (`preview`).
 pub fn jsonl_fix_record(path: &Path, mode: &str, changed: bool, report: &FixReport) -> Value {
     json!({
         "file": display_path(path),

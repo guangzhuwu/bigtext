@@ -1114,7 +1114,7 @@ keyboard shortcuts.
   reported while the rest continue, each changed or still-invalid file is named, and a closing
   totals line counts files and fixes; exit code 2 means a file failed. `--json` writes the same
   counts as one record per file and, for a batch, a closing total record on stdout, and goes with
-  `--dry-run` or `--in-place`.
+  `--dry-run`, `-o OUT` or `--in-place`.
   `verilume-cli validate FILE...` or `validate -r DIR [--names PAT] [--except PAT]` checks a batch
   the same way: every file is checked as the kind it looks like (CSV / TSV, JSON or JSON Lines,
   with `--chat` for chat records), each problem carries its file name in front, a file that cannot

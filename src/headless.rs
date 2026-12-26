@@ -484,7 +484,7 @@ COMMAND --help (or -h) prints only that command's part of this help;
         on. The report goes to stderr: each changed or still-invalid file by
         name, then the totals; --json writes those as JSON records on stdout
         instead, one per file naming its lines, fixes and unrepaired lines and,
-        for a batch, a closing total record; it goes with --dry-run or
+        for a batch, a closing total record; it goes with --dry-run, -o OUT or
         --in-place, because repaired lines written to stdout leave no room for
         the report. Exit code 0 when every line is valid after the run, 1 when
         any line is still invalid, 2 an error or a failed file.
@@ -9427,8 +9427,8 @@ fn cmd_jsonl_fix(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> R
             0
         });
     }
-    if json() && !in_place && !dry_run {
-        return fail("--json reports a repair: add --in-place or --dry-run");
+    if json() && !in_place && !dry_run && output.is_none() {
+        return fail("--json reports a repair: add --in-place, -o OUT or --dry-run");
     }
     let path = &files[0];
     if in_place {
@@ -9477,7 +9477,15 @@ fn cmd_jsonl_fix(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> R
         Ok(())
     })?;
     let r = got.ok_or_else(|| Fail("cancelled".into()))?;
-    jsonl_fix_say(err, &r, "", None)?;
+    if json() {
+        writeln!(
+            out,
+            "{}",
+            crate::json_findings::jsonl_fix_record(path, "copy", r.fixes.total() > 0, &r)
+        )?;
+    } else {
+        jsonl_fix_say(err, &r, "", None)?;
+    }
     Ok(if r.unrepaired > 0 { 1 } else { 0 })
 }
 
@@ -15247,23 +15255,35 @@ mod tests {
         );
         // Writing repaired lines to stdout has no room for the record.
         let plain = file(&d, "plain.jsonl", b"{'x':1}\n");
-        let copy = d.path().join("copy.jsonl");
+        let (code, out, err) = run_args(&["jsonl-fix", &plain, "--json"]);
+        assert_eq!((code, err.as_str()), (2, ""), "{out}");
+        let v: serde_json::Value = serde_json::from_str(out.trim()).unwrap();
+        let msg = v["error"].as_str().unwrap();
+        assert!(
+            msg.contains("--in-place") && msg.contains("--dry-run"),
+            "{msg}"
+        );
+        assert_eq!(std::fs::read(&plain).unwrap(), b"{'x':1}\n");
+    }
+
+    #[test]
+    fn jsonl_fix_json_reports_a_copy_without_printing_lines() {
+        let d = tempfile::tempdir().unwrap();
+        let original: &[u8] = b"{'x': 1,}\n{\"ok\": 2}\n";
+        let dirty = file(&d, "dirty.jsonl", original);
+        let copy = d.path().join("clean.jsonl");
         let copy_s = copy.to_string_lossy().into_owned();
-        for args in [
-            vec!["jsonl-fix", &plain, "--json"],
-            vec!["jsonl-fix", &plain, "-o", &copy_s, "--json"],
-        ] {
-            let (code, out, err) = run_args(&args);
-            assert_eq!((code, err.as_str()), (2, ""), "{args:?}: {out}");
-            let v: serde_json::Value = serde_json::from_str(out.trim()).unwrap();
-            let msg = v["error"].as_str().unwrap();
-            assert!(
-                msg.contains("--in-place") && msg.contains("--dry-run"),
-                "{msg}"
-            );
-            assert_eq!(std::fs::read(&plain).unwrap(), b"{'x':1}\n");
-            assert!(!copy.exists());
-        }
+        let (code, out, err) = run_args(&["jsonl-fix", &dirty, "-o", &copy_s, "--json"]);
+        assert_eq!((code, err.as_str()), (0, ""), "{out}");
+        let v: serde_json::Value = serde_json::from_str(out.trim()).unwrap();
+        assert_eq!(v["file"], display_path(Path::new(&dirty)));
+        assert_eq!(v["mode"], "copy");
+        assert_eq!(v["changed"], true);
+        assert_eq!(v["repaired"], 1);
+        assert_eq!(v["fixes"]["trailing_comma"], 1);
+        assert_eq!(v["fixes"]["single_quote"], 1);
+        assert_eq!(std::fs::read(&dirty).unwrap(), original);
+        assert_eq!(std::fs::read(&copy).unwrap(), b"{\"x\": 1}\n{\"ok\": 2}\n");
     }
 
     #[test]

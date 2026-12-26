@@ -182,9 +182,9 @@ changed or still-invalid file by name and then the totals; the exit code is 0 wh
 valid after the run, 1 when any line is still invalid, and 2 for an error or a failed file. The
 counts of a `--dry-run` batch say what would change without touching a file. `--json` writes the
 report as JSON records on stdout instead of text on stderr: one record per file naming its file,
-`mode` (`preview` or `in-place`), whether it `changed`, line counts, `fixes` by kind and
+`mode` (`preview`, `copy` or `in-place`), whether it `changed`, line counts, `fixes` by kind and
 `problems`, and for a batch a closing `{"status":"total",...}` record with the file counts and
-totals; a failed file still goes to stderr and is counted. It goes with `--dry-run` or
+totals; a failed file still goes to stderr and is counted. It goes with `--dry-run`, `-o OUT` or
 `--in-place`, because repaired lines written to stdout leave no room for the report.
 **Save fixed copy…**
 in Check JSON writes the same result from the window for the JSON Lines document being checked.
@@ -220,6 +220,7 @@ repair refused by rounds that disagree writes one `{"disagree": …}` record for
 said differently, its `said` array naming each round's file, line and value (a round that takes the
 field out says `remove`), and then the error that counts them; on `schema` it is one record per file, on
 `shapediff` one record for the pair, on `keydiff` one record for each finding and then the totals;
+on `jsonl-fix` one record per file and, for a batch, a closing total record;
 on `eval-check` one record for each matching pair and then the totals (with `--keep` or
 `--keep-train`, the totals carry a `clean` or `clean_train` object naming the output and its
 kept lines and dropped records);

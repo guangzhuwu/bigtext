@@ -35,8 +35,8 @@ Current release notes and downloads live in
   valid after the run, 1 when any line remains invalid and 2 for an error or a failed file.
   `--json` writes the same report on stdout as one record per file naming its mode, whether it
   changed, line counts, fixes by kind and unrepaired lines, and for a batch a closing total record;
-  it goes with `--dry-run` or `--in-place`, since repaired lines written to stdout leave no room
-  for a report.
+  it goes with `--dry-run`, `-o OUT` or `--in-place`, since repaired lines written to stdout leave
+  no room for a report.
   **Save fixed copy…** in **Check JSON** writes the same result from the window for the JSON Lines
   document being checked, refusing to overwrite a file that is open.
 - **A folder checked file by file**: `verilume-cli validate FILE... [-r DIR [--names PAT]
