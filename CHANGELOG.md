@@ -10,6 +10,10 @@ Current release notes and downloads live in
 
 ### Added
 
+- **JSON contracts for finding commands**: FORMATS.md now documents the JSON records and exit
+  codes of `schema`, `shapediff`, `keydiff` and `jsonl-fix`, member by member, and the contract
+  test runs each command to hold those records to the document; USAGE.md lists `--json` in
+  their synopses.
 - **Deterministic JSON Lines syntax repair**:
   `verilume-cli jsonl-fix FILE... [-o OUT | --in-place [--bak] [--force] | --dry-run] [--json]`
   streams a JSON Lines file line by line and repairs its usual syntax dirt: a trailing comma

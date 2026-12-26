@@ -528,6 +528,69 @@ nothing to write, and 2 on an error or refused destination.
 "before","after","added","gone"}` and a closing count record; it returns 1 when the filters leave
 nothing and 2 when a ledger cannot be read, disagrees about its key, or holds nothing to undo.
 
+### Finding commands
+
+`schema FILE... [--top N] [--json]` and `schema -r DIR ... [--top N] [--json]` print one record
+per file read: `{"file","records","fields","skipped","capped","missing","mixed","clashes",
+"findings"}`. `records` counts the JSON objects read, `fields` the distinct key paths seen,
+`skipped` the lines that were not JSON objects, `capped` says the path census reached its cap,
+and `findings` is the total of the three finding arrays before `--top` cuts each list (default
+10). Each `missing` entry is `{"path","records"}` for a field some records lack, rarest first,
+with how many records held it; each `mixed` entry is `{"path","types"}` with the kinds joined
+by ` | `; each `clashes` entry is `{"a","b","edits"}` for two names under one parent that read as
+each other misspelled. A batch writes a record per file and its totals to stderr. The exit code
+is 0 when no finding is reported, 1 when any is, and 2 on an error or a failed file.
+
+`shapediff BEFORE AFTER [--top N] [--json]` and `shapediff --against REF FILE... [--top N]
+[--json]` print one record per comparison: `{"first","second","records","fields","dropped",
+"added","kinds","optional","findings"}`. `records` is `{"first","second"}` with the JSON objects
+each corpus holds and `fields` the same pair for the distinct key paths seen. Each `dropped`
+entry is `{"path","seen","records"}` for a field only the first corpus holds; each `added` entry
+has the same shape for a field only the second holds; each `kinds` entry is `{"path","from",
+"to"}` for a field both hold whose kinds changed; each `optional` entry is `{"path","from",
+"to"}` for a field held by every record on one side only, with each side's `[seen,records]`
+pair. `findings` is the total of the four arrays before `--top` cuts each list (default 10). A
+batch writes one record per comparison and its totals to stderr. The exit code is 0 when the
+shapes agree, 1 when any finding is reported, and 2 on an error or a failed file.
+
+`keydiff BEFORE AFTER [--key F[,F...]] [--patch OUT] [--json]` writes one finding record for
+each changed, removed or added key and then a total record; a batch (`--against BEFORE FILE...`)
+writes each finding with `first` and `second` naming the compared pair and then that pair's
+total. A finding is `{"status","key","changes","patch"}`: `status` is `changed`, `removed` or
+`added`; `key` is the key object as parsed JSON (or its text when not JSON); each `changes`
+entry is `{"field","op","from","to"}`, where `op` is `changed`, `added` or `dropped`, `from` is
+left out when the field was added and `to` when it was dropped, and values are JSON values; and
+`patch` is the forward RFC 7386 merge patch text for a changed record, or null otherwise. A
+single `--patch OUT` writes each changed record's `patch` line; a batch `--patch-dir DIR` writes
+one restore patch per changed file, named for `repair --patch-dir`. The total is `{"status":
+"total","first","second","keyed_on","records","same","changed","field_changes","removed",
+"added","keys_repeated","not_records","without_key","gained_nulls","patched","patch_file",
+"findings"}`: `status` is `"total"`, `keyed_on` is the key field array, `records` is
+`{"before","after"}` counting JSON objects, `same`, `changed`, `field_changes`, `removed` and
+`added` count records and differing fields, `keys_repeated`, `not_records` and `without_key`
+are `{"before","after"}` counts of repeated keys, unparsed lines and records without a key,
+`gained_nulls` counts fields grown to null, `patched` counts records written to a patch or is
+null when no patch was asked for, `patch_file` names the patch written or is null, and
+`findings` is `changed + removed + added`. The exit code is 0 when `findings` is 0, 1 when it is
+non-zero, and 2 on an error or a failed file.
+
+`jsonl-fix FILE... [--json]` reports a repair only with `--dry-run`, `-o OUT` or `--in-place`
+(a plain run prints repaired lines on stdout, where a report would mix with them) and writes one
+record per file read: `{"file","mode","changed","lines","valid","repaired","unrepaired","fixes",
+"problems","capped"}`. `mode` is `preview` for `--dry-run`, `copy` for `-o OUT` and `in-place`
+for a rewrite (`--in-place`, or `-o` naming the input); `changed` says whether any line would be
+or was rewritten; `lines` counts non-empty lines read; `valid`, `repaired` and `unrepaired`
+count lines already valid, rewritten to valid JSON, and still invalid; `fixes` has one count
+per kind (`trailing_comma`, `python_literal`, `js_literal`, `non_finite`, `single_quote`,
+`unquoted_key`, `control_char`, `bad_escape`, `bom`); `problems` lists at most 10000 unrepaired
+lines as `{"line","at","message"}`, with 1-based line and the line's starting byte offset, and
+`capped` says whether that list was cut. A batch (several files or `-r DIR`, with `--dry-run`
+or `--in-place`) writes a record for every file read and then `{"status":"total","files",
+"changed","unchanged","skipped","failed","lines","valid","repaired","unrepaired","fixes"}`; a
+file that could not be read is named on stderr and counted only in `failed`, and a Verilume work
+file in `skipped`. The exit code is 0 when every line is valid afterwards, 1 when any line
+remains invalid, and 2 on an error or a failed file.
+
 ### Evaluation checks
 
 `eval-check EVAL [--against TRAIN] [--field PATH] [--threshold N] [--top N] [--keep OUT]

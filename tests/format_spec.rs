@@ -1342,6 +1342,229 @@ fn legacy_settings_fixture_is_still_read_and_headers_are_documented() {
 }
 
 #[test]
+fn finding_commands_print_documented_json_and_exit_codes() {
+    let d = tempfile::tempdir().unwrap();
+    let rec = put(
+        d.path(),
+        "rec.jsonl",
+        concat!(
+            "{\"id\":1,\"answer\":\"a\",\"explanation\":\"e\",\"score\":1,",
+            "\"user\":{\"name\":\"n\"}}\n",
+            "{\"id\":2,\"answer\":\"b\",\"explaintion\":\"f\",\"score\":\"high\",",
+            "\"user\":{\"name\":\"m\"}}\n",
+            "{\"id\":3,\"answer\":\"c\",\"explanation\":\"g\",\"score\":3}\n",
+        ),
+    );
+    let (code, out, err) = run(&["schema", &rec, "--json"]);
+    assert_eq!(code, 1, "{err}");
+    assert_eq!(
+        one_json(&out),
+        json!({
+            "file": rec, "records": 3, "fields": 7, "skipped": 0, "capped": false,
+            "missing": [
+                {"path": "explaintion", "records": 1},
+                {"path": "explanation", "records": 2},
+                {"path": "user", "records": 2},
+            ],
+            "mixed": [{"path": "score", "types": "string | number"}],
+            "clashes": [{"a": "explanation", "b": "explaintion", "edits": 2}],
+            "findings": 5,
+        })
+    );
+    let clean = put(
+        d.path(),
+        "clean.jsonl",
+        "{\"id\":1,\"a\":1}\n{\"id\":2,\"a\":2}\n",
+    );
+    let (code, out, _) = run(&["schema", &clean, "--json"]);
+    assert_eq!(code, 0);
+    let v = one_json(&out);
+    assert_eq!(
+        (v["findings"].clone(), v["missing"].clone()),
+        (json!(0), json!([]))
+    );
+    let log = put(d.path(), "app.log", "2024-05-01 10:00:00 INFO start\n");
+    assert_eq!(run(&["schema", &log, "--json"]).0, 2);
+
+    let before = put(
+        d.path(),
+        "before.jsonl",
+        concat!(
+            "{\"id\":1,\"answer\":\"a\",\"score\":1,\"tags\":[\"x\"],",
+            "\"user\":{\"name\":\"n\",\"age\":3}}\n",
+            "{\"id\":2,\"answer\":\"b\",\"score\":2,\"tags\":[],",
+            "\"user\":{\"name\":\"m\"}}\n",
+            "{\"id\":3,\"answer\":\"c\",\"score\":3,\"tags\":[\"y\"],",
+            "\"user\":{\"name\":\"k\"}}\n",
+        ),
+    );
+    let after = put(
+        d.path(),
+        "after.jsonl",
+        concat!(
+            "{\"id\":1,\"score\":\"1\",\"tags\":[\"x\"],",
+            "\"user\":{\"name\":\"n\"}}\n",
+            "{\"id\":2,\"score\":2,\"user\":{\"name\":\"m\"}}\n",
+            "{\"id\":3,\"score\":3,\"tags\":[\"y\"],",
+            "\"user\":{\"name\":\"k\"},\"explaintion\":\"z\"}\n",
+        ),
+    );
+    let (code, out, err) = run(&["shapediff", &before, &after, "--json"]);
+    assert_eq!(code, 1, "{err}");
+    assert_eq!(
+        one_json(&out),
+        json!({
+            "first": before, "second": after,
+            "records": {"first": 3, "second": 3},
+            "fields": {"first": 8, "second": 7},
+            "dropped": [
+                {"path": "answer", "seen": 3, "records": 3},
+                {"path": "user.age", "seen": 1, "records": 3},
+            ],
+            "added": [{"path": "explaintion", "seen": 1, "records": 3}],
+            "kinds": [{"path": "score", "from": "number", "to": "string | number"}],
+            "optional": [{"path": "tags", "from": [3, 3], "to": [2, 3]}],
+            "findings": 5,
+        })
+    );
+    let (code, out, err) = run(&["shapediff", &before, &before, "--json"]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(one_json(&out)["findings"], 0);
+
+    let a = put(
+        d.path(),
+        "a.jsonl",
+        concat!(
+            "{\"id\":1,\"answer\":5,\"note\":\"x\"}\n",
+            "{\"id\":2,\"answer\":7}\n",
+            "{\"id\":3}\n",
+        ),
+    );
+    let b = put(
+        d.path(),
+        "b.jsonl",
+        concat!(
+            "{\"id\":1,\"answer\":6,\"src\":\"exam\"}\n",
+            "{\"id\":2,\"answer\":7}\n",
+            "{\"id\":3}\n",
+        ),
+    );
+    let (code, out, err) = run(&["keydiff", &a, &b, "--json"]);
+    assert_eq!(code, 1, "{err}");
+    let recs: Vec<Value> = out.lines().map(one_json).collect();
+    assert_eq!(recs.len(), 2, "{out}");
+    assert_eq!(
+        recs[0],
+        json!({
+            "status": "changed",
+            "key": {"id": 1},
+            "changes": [
+                {"field": "answer", "op": "changed", "from": 5, "to": 6},
+                {"field": "note", "op": "dropped", "from": "x"},
+                {"field": "src", "op": "added", "to": "exam"},
+            ],
+            "patch": "{\"id\":1,\"answer\":6,\"note\":null,\"src\":\"exam\"}",
+        })
+    );
+    let total = &recs[1];
+    assert_eq!(total["status"], "total");
+    assert_eq!(
+        (total["first"].clone(), total["second"].clone()),
+        (json!(a), json!(b))
+    );
+    assert_eq!(total["keyed_on"], json!(["id"]));
+    assert_eq!(total["records"], json!({"before": 3, "after": 3}));
+    assert_eq!(total["same"], 2);
+    assert_eq!(total["changed"], 1);
+    assert_eq!(total["field_changes"], 3);
+    assert_eq!(total["removed"], 0);
+    assert_eq!(total["added"], 0);
+    assert_eq!(total["keys_repeated"], json!({"before": 0, "after": 0}));
+    assert_eq!(total["not_records"], json!({"before": 0, "after": 0}));
+    assert_eq!(total["without_key"], json!({"before": 0, "after": 0}));
+    assert_eq!(total["gained_nulls"], 0);
+    assert_eq!(total["patched"], Value::Null);
+    assert_eq!(total["patch_file"], Value::Null);
+    assert_eq!(total["findings"], 1);
+    let patch = d.path().join("fix.jsonl");
+    let patch_s = patch.to_string_lossy().into_owned();
+    let (code, out, err) = run(&["keydiff", &a, &b, "--patch", &patch_s, "--json"]);
+    assert_eq!(code, 1, "{err}");
+    let recs: Vec<Value> = out.lines().map(one_json).collect();
+    let total = recs.last().unwrap();
+    assert_eq!(
+        (total["patched"].clone(), total["patch_file"].clone()),
+        (json!(1), json!(patch_s))
+    );
+    assert_eq!(
+        fs::read_to_string(&patch).unwrap(),
+        "{\"id\":1,\"answer\":6,\"note\":null,\"src\":\"exam\"}\n"
+    );
+    let (code, out, err) = run(&["keydiff", "--against", &a, &b, "--json"]);
+    assert_eq!(code, 1, "{err}");
+    let recs: Vec<Value> = out.lines().map(one_json).collect();
+    assert_eq!(recs.len(), 2, "{out}");
+    assert_eq!(
+        (recs[0]["first"].clone(), recs[0]["second"].clone()),
+        (json!(a), json!(b))
+    );
+    assert_eq!(recs[0]["status"], "changed");
+    assert_eq!(recs[1]["status"], "total");
+
+    let dirty = put(d.path(), "dirty.jsonl", "{'x': 1,}\n{\"ok\": 2}\n");
+    let (code, out, err) = run(&["jsonl-fix", &dirty, "--dry-run", "--json"]);
+    assert_eq!(code, 0, "{err}");
+    let fixes = json!({
+        "trailing_comma": 1, "python_literal": 0, "js_literal": 0, "non_finite": 0,
+        "single_quote": 1, "unquoted_key": 0, "control_char": 0, "bad_escape": 0,
+        "bom": 0,
+    });
+    assert_eq!(
+        one_json(&out),
+        json!({
+            "file": dirty, "mode": "preview", "changed": true, "lines": 2,
+            "valid": 1, "repaired": 1, "unrepaired": 0, "fixes": fixes,
+            "problems": [], "capped": false,
+        })
+    );
+    let copy = d.path().join("copy.jsonl");
+    let copy_s = copy.to_string_lossy().into_owned();
+    let (code, out, err) = run(&["jsonl-fix", &dirty, "-o", &copy_s, "--json"]);
+    assert_eq!(code, 0, "{err}");
+    let v = one_json(&out);
+    assert_eq!(
+        (v["mode"].clone(), v["changed"].clone()),
+        (json!("copy"), json!(true))
+    );
+    assert_eq!(fs::read(&dirty).unwrap(), b"{'x': 1,}\n{\"ok\": 2}\n");
+    assert_eq!(fs::read(&copy).unwrap(), b"{\"x\": 1}\n{\"ok\": 2}\n");
+    let inplace = put(d.path(), "inplace.jsonl", "{'y': 3,}\n");
+    let (code, out, err) = run(&["jsonl-fix", &inplace, "--in-place", "--json"]);
+    assert_eq!(code, 0, "{err}");
+    let v = one_json(&out);
+    assert_eq!(
+        (v["mode"].clone(), v["changed"].clone()),
+        (json!("in-place"), json!(true))
+    );
+    assert_eq!(fs::read(&inplace).unwrap(), b"{\"y\": 3}\n");
+    let clean_fix = put(d.path(), "cleanfix.jsonl", "{\"ok\": 2}\n");
+    let (code, out, err) = run(&["jsonl-fix", &dirty, &clean_fix, "--dry-run", "--json"]);
+    assert_eq!(code, 0, "{err}");
+    let recs: Vec<Value> = out.lines().map(one_json).collect();
+    assert_eq!(recs.len(), 3, "{out}");
+    assert_eq!(recs[0]["mode"], "preview");
+    assert_eq!(recs[1]["changed"], false);
+    assert_eq!(
+        recs[2],
+        json!({
+            "status": "total", "files": 2, "changed": 1, "unchanged": 1,
+            "skipped": 0, "failed": 0, "lines": 3, "valid": 2, "repaired": 1,
+            "unrepaired": 0, "fixes": fixes,
+        })
+    );
+}
+
+#[test]
 fn formats_document_names_every_fixture_and_the_contract_fields() {
     assert!(FORMATS.contains("# Verilume file formats"), "title missing");
     for fixture in [
@@ -1425,6 +1648,69 @@ fn formats_document_names_every_fixture_and_the_contract_fields() {
         "Exit codes",
     ] {
         assert!(FORMATS.contains(word), "FORMATS.md does not mention {word}");
+    }
+    // The finding commands' records are named member by member in their own section.
+    let start = FORMATS
+        .find("### Finding commands")
+        .expect("FORMATS.md has no Finding commands section");
+    let end = FORMATS[start..]
+        .find("### Evaluation checks")
+        .map_or(FORMATS.len(), |i| start + i);
+    let findings = &FORMATS[start..end];
+    for word in [
+        "`records`",
+        "`fields`",
+        "`skipped`",
+        "`capped`",
+        "`missing`",
+        "`mixed`",
+        "`clashes`",
+        "`findings`",
+        "`first`",
+        "`second`",
+        "`dropped`",
+        "`added`",
+        "`kinds`",
+        "`optional`",
+        "`status`",
+        "`key`",
+        "`changes`",
+        "`op`",
+        "`patch`",
+        "`keyed_on`",
+        "`same`",
+        "`changed`",
+        "`field_changes`",
+        "`removed`",
+        "`keys_repeated`",
+        "`not_records`",
+        "`without_key`",
+        "`gained_nulls`",
+        "`patched`",
+        "`patch_file`",
+        "`mode`",
+        "`preview`",
+        "`copy`",
+        "`in-place`",
+        "`valid`",
+        "`repaired`",
+        "`unrepaired`",
+        "`fixes`",
+        "`trailing_comma`",
+        "`python_literal`",
+        "`js_literal`",
+        "`non_finite`",
+        "`single_quote`",
+        "`unquoted_key`",
+        "`control_char`",
+        "`bad_escape`",
+        "`bom`",
+        "`problems`",
+    ] {
+        assert!(
+            findings.contains(word),
+            "FORMATS.md Finding commands does not mention {word}"
+        );
     }
     // Every example file in the directory is documented somewhere.
     for e in fs::read_dir(root().join("tests/formats")).unwrap() {

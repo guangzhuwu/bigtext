@@ -88,8 +88,8 @@ verilume-cli diff-dir A B [--by content|size] [--names '*.c;*.h'] [-i] [--hidden
                                                                 two folders compared name by name
 verilume-cli only-in A B [-t] [--mask RE]                       lines of A nowhere in B
 verilume-cli diff-table A B --on COL                            tables compared by key
-verilume-cli keydiff BEFORE AFTER [--key F[,F...]] [--patch OUT]   JSON Lines records compared by key
-verilume-cli keydiff --against BEFORE FILE... [-r DIR [--names PAT] [--except PAT]] [--key F[,F...]] [--all-findings] [--patch-dir DIR [--force]]
+verilume-cli keydiff BEFORE AFTER [--key F[,F...]] [--patch OUT] [--json]   JSON Lines records compared by key
+verilume-cli keydiff --against BEFORE FILE... [-r DIR [--names PAT] [--except PAT]] [--key F[,F...]] [--all-findings] [--patch-dir DIR [--force]] [--json]
                                                                 a folder's records compared against one corpus
 verilume-cli sort [-r] [-n] [-i] [-u] [--natural] [--length] [-k FIELD [-t SEP]] FILE / uniq [-c] FILE / words FILE    any size, temp runs; -k by column; words gives count word
 verilume-cli transform --op upper|lower|title|toggle|numbers|noblanks|merge|trim FILE  text ops, streamed
@@ -113,17 +113,17 @@ verilume-cli jsonl-fix FILE... [-o OUT | --in-place [--bak] [--force] | --dry-ru
 verilume-cli jsonl-fix -r DIR [--names PAT] [--except PAT] [--in-place [--bak] [--force] | --dry-run] [--json]
                                                                 JSON Lines batch repaired in place or previewed
 verilume-cli eval-check EVAL [--against TRAIN] [--field PATH] [--threshold 0.8] [--top N]
-                                                                [--keep OUT] [--keep-train OUT] [-o OUT]
+                                                                [--keep OUT] [--keep-train OUT] [-o OUT] [--json]
                                                                 near-duplicate or shared
                                                                 evaluation records
 verilume-cli eval-check -r DIR [--names PAT] [--except PAT] [--against TRAIN] [--field PATH]
-                                                                [--threshold 0.8] [--top N]
+                                                                [--threshold 0.8] [--top N] [--json]
                                                                 a folder checked file by file
-verilume-cli schema FILE... [--top N] [-o OUT]                   where the records disagree about their fields
-verilume-cli schema -r DIR [--names PAT] [--except PAT] [--top N] [-o OUT]
+verilume-cli schema FILE... [--top N] [-o OUT] [--json]          where the records disagree about their fields
+verilume-cli schema -r DIR [--names PAT] [--except PAT] [--top N] [-o OUT] [--json]
                                                                 a folder's records checked file by file, with totals
-verilume-cli shapediff BEFORE AFTER [--top N] [-o OUT]               how two corpora differ in shape
-verilume-cli shapediff --against REF FILE... [-r DIR [--names PAT] [--except PAT]] [--top N]
+verilume-cli shapediff BEFORE AFTER [--top N] [-o OUT] [--json]      how two corpora differ in shape
+verilume-cli shapediff --against REF FILE... [-r DIR [--names PAT] [--except PAT]] [--top N] [--json]
                                                                 a folder against a reference shape
 verilume-cli repair TARGET [TARGET ...] --patches PATCH [--patches PATCH ...] [--patch-dir DIR] [--key id] [--no-add] [--merge-patch] [--strict] [--quiet] [--all-findings] [--protect F[,F ...]] [--write-only F[,F ...]] [--in-place [--bak] [--force] | -o OUT] [--dry-run] [--verify] [--ledger FILE] [--revert LEDGER [--revert LEDGER ...]] [--replay LEDGER [--replay LEDGER ...]] [--all-files]
                                                                 JSON Lines records corrected by key, the other bytes untouched
