@@ -599,6 +599,23 @@ file that could not be read is named on stderr and counted only in `failed`, and
 file in `skipped`. The exit code is 0 when every line is valid afterwards, 1 when any line
 remains invalid, and 2 on an error or a failed file.
 
+`csv-fix FILE... [--json]` reports a repair only with `--dry-run`, `-o OUT` or `--in-place`
+(a plain run writes repaired bytes on stdout, where a report would mix with them) and writes one
+record per file read: `{"file","mode","changed","records","repaired","unrepaired","fixes",
+"problems","capped"}`. `mode` is `preview` for `--dry-run`, `copy` for `-o OUT` and `in-place`
+for a rewrite (`--in-place`, or `-o` naming the input); `changed` says whether any field would be
+or was rewritten; `records` counts records read; `repaired` counts fields rewritten so their
+quote syntax reads back cleanly; `unrepaired` counts records whose field count differs from the
+table's; `fixes` has one count per quote fault (`stray_quote`, `unclosed_quote`); `problems`
+lists at most 10000 unrepaired records as `{"line","at","got","want"}`, with 1-based line and the
+record's starting byte offset, its field count and the table's, and `capped` says whether that
+list was cut. A batch (several files or `-r DIR`, with `--dry-run` or `--in-place`) writes a
+record for every file read and then `{"status":"total","files","changed","unchanged","skipped",
+"failed","records","repaired","unrepaired","fixes"}`; a file that could not be read is named on
+stderr and counted only in `failed`, and a Verilume work file in `skipped`. The exit code is 0
+when every record has the table's field count afterwards, 1 when any record still differs, and 2
+on an error or a failed file.
+
 ### Evaluation checks
 
 `eval-check EVAL [--against TRAIN] [--field PATH] [--threshold N] [--top N] [--keep OUT]

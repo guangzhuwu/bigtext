@@ -112,6 +112,9 @@ verilume-cli validate -r DIR [--names PAT] [--except PAT] [--as csv|json|jsonl] 
 verilume-cli jsonl-fix FILE... [-o OUT | --in-place [--bak] [--force] | --dry-run] [--json]  dirty JSON Lines syntax repaired line by line
 verilume-cli jsonl-fix -r DIR [--names PAT] [--except PAT] [--in-place [--bak] [--force] | --dry-run] [--json]
                                                                 JSON Lines batch repaired in place or previewed
+verilume-cli csv-fix FILE... [-o OUT | --in-place [--bak] [--force] | --dry-run] [--json]  stray and unclosed CSV / TSV quotes repaired
+verilume-cli csv-fix -r DIR [--names PAT] [--except PAT] [--in-place [--bak] [--force] | --dry-run] [--json]
+                                                                CSV / TSV batch repaired in place or previewed
 verilume-cli eval-check EVAL [--against TRAIN] [--field PATH] [--threshold 0.8] [--top N]
                                                                 [--keep OUT] [--keep-train OUT] [-o OUT] [--json]
                                                                 near-duplicate or shared
@@ -188,6 +191,17 @@ totals; a failed file still goes to stderr and is counted. It goes with `--dry-r
 `--in-place`, because repaired lines written to stdout leave no room for the report.
 **Save fixed copy…**
 in Check JSON writes the same result from the window for the JSON Lines document being checked.
+`csv-fix FILE...` repairs the quote syntax of a CSV / TSV file, record by record and streaming: a
+quote inside an unquoted field, text after a field's closing quote and a quoted field left open at
+the end of the file are written again so each reads back as the same value, encoded in the file's
+own encoding. Every other byte, line endings and other fields included, is copied as it is. A
+record whose field count differs from the table's is counted and listed on stderr, not rewritten.
+The table is guessed as in `csv`; `--delimiter`, `--quote`, `--skip`, `--header` and `--no-header`
+describe it when guessing is not wanted. Output modes, guarded `--in-place` (`--bak`, `--force`),
+`--dry-run`, batches (`FILE...` or `-r DIR [--names PAT] [--except PAT]`) and `--json` records and
+their closing total follow `jsonl-fix`; a batch needs `--in-place` or `--dry-run` and refuses `-o`
+and compressed files. The exit code is 0 when every record has the table's field count after the
+run, 1 when any record still differs, and 2 for an error or a failed file.
 `eval-check EVAL` reads an evaluation set in JSON Lines and names records that repeat or nearly
 repeat an earlier record; with `--against TRAIN` it names evaluation records that also appear in
 the training file, which is the leakage a benchmark must not have. The text is read from
@@ -225,6 +239,8 @@ file and, for a batch, a closing total record, on `shapediff` one record for the
 batch, one per comparison and a closing total record, on `keydiff` one record for each finding
 and then the totals, and for a batch a closing total record after each pair's totals;
 on `jsonl-fix` one record per file and, for a batch, a closing total record;
+on `csv-fix` the same per-file records and closing batch total, with record and field counts and
+`fixes` split into `stray_quote` and `unclosed_quote`;
 on `eval-check` one record for each matching pair and then the totals (with `--keep` or
 `--keep-train`, the totals carry a `clean` or `clean_train` object naming the output and its
 kept lines and dropped records), and for a batch a closing batch total after the per-file totals;

@@ -57,7 +57,12 @@ pub struct Checked {
 }
 
 /// The usual field count: the header's, or the most common one of the first records.
-fn expected_fields(buf: &TextBuf, d: Dialect, header: bool, cancel: &CancelToken) -> Option<usize> {
+pub(crate) fn expected_fields(
+    buf: &TextBuf,
+    d: Dialect,
+    header: bool,
+    cancel: &CancelToken,
+) -> Option<usize> {
     let mut counts: Vec<usize> = Vec::new();
     let end = csv::for_each_record(buf, d, cancel, None, |r| {
         counts.push(r.fields.len());

@@ -10,6 +10,18 @@ Current release notes and downloads live in
 
 ### Added
 
+- **CSV / TSV quote repair**: `verilume-cli csv-fix FILE... [-o OUT | --in-place [--bak]
+  [--force] | --dry-run] [--json]` streams a CSV / TSV file and rewrites only fields whose quote
+  syntax the format cannot read back — a quote inside an unquoted field, text after a field's
+  closing quote and an unclosed quoted field at the end of the file — encoded in the file's own
+  encoding and copying every other byte, line endings included. Records whose field count differs
+  from the table's are counted and listed, not rewritten. `--delimiter`, `--quote`, `--skip`,
+  `--header` and `--no-header` describe the table; `-o`, guarded `--in-place`, `--dry-run`,
+  batches and `--json` records and totals follow `jsonl-fix`. Red before the wiring: the unit
+  test failed to compile until `expected_fields` was shared and then read the unclosed field's
+  trailing newline differently, while the CLI tests failed on record and fixture field counts.
+  Reverse mutation: making `wrong_quotes` return `None` fails 8 of 9 csv-fix tests, and dropping
+  the `unrepaired` counter fails the field-count test. Green: 4 unit and 5 CLI tests pass.
 - **Batch totals in `keydiff` and `eval-check` JSON**: `keydiff --json` and `eval-check --json`
   batches now close with the same `{"status":"total","files","clean","with_findings","skipped",
   "failed","findings"}` record as `schema` and `shapediff`, after the per-pair or per-file totals.

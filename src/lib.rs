@@ -22,6 +22,7 @@ pub mod csv_chart;
 pub mod csv_check;
 pub mod csv_diff;
 pub mod csv_expr;
+pub mod csv_fix;
 pub mod csv_join;
 pub mod csv_pivot;
 pub mod csv_rows;

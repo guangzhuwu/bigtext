@@ -6,6 +6,7 @@ use std::path::Path;
 
 use serde_json::{json, Value};
 
+use crate::csv_fix::FixReport as CsvFixReport;
 use crate::file::display_path;
 use crate::json_fields::{Drift, Fields, ShapeDiff};
 use crate::json_fix::{FixCounts, FixReport};
@@ -257,6 +258,53 @@ pub fn jsonl_fix_total_record(
         "repaired": totals.repaired,
         "unrepaired": totals.unrepaired,
         "fixes": fix_counts(&totals.fixes),
+    })
+}
+
+fn csv_fix_counts(r: &CsvFixReport) -> Value {
+    json!({
+        "stray_quote": r.stray,
+        "unclosed_quote": r.unclosed,
+    })
+}
+
+/// One `csv-fix --json` record: what the repair found and did to one file.
+pub fn csv_fix_record(path: &Path, mode: &str, changed: bool, report: &CsvFixReport) -> Value {
+    json!({
+        "file": display_path(path),
+        "mode": mode,
+        "changed": changed,
+        "records": report.records,
+        "repaired": report.repaired,
+        "unrepaired": report.unrepaired,
+        "fixes": csv_fix_counts(report),
+        "problems": report.problems.iter().map(|p| json!({
+            "line": p.line, "at": p.at, "got": p.got, "want": p.want })).collect::<Vec<_>>(),
+        "capped": report.capped,
+    })
+}
+
+/// The closing `csv-fix --json` record of a batch: the file counts and the totals of the files
+/// that were read.
+pub fn csv_fix_total_record(
+    files: usize,
+    changed: u64,
+    unchanged: u64,
+    skipped: u64,
+    failed: u64,
+    totals: &CsvFixReport,
+) -> Value {
+    json!({
+        "status": "total",
+        "files": files,
+        "changed": changed,
+        "unchanged": unchanged,
+        "skipped": skipped,
+        "failed": failed,
+        "records": totals.records,
+        "repaired": totals.repaired,
+        "unrepaired": totals.unrepaired,
+        "fixes": csv_fix_counts(totals),
     })
 }
 

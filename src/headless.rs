@@ -488,6 +488,20 @@ COMMAND --help (or -h) prints only that command's part of this help;
         --in-place, because repaired lines written to stdout leave no room for
         the report. Exit code 0 when every line is valid after the run, 1 when
         any line is still invalid, 2 an error or a failed file.
+  csv-fix FILE... [-o OUT | --in-place [--bak] [--force] | --dry-run] [--json]
+  csv-fix -r DIR [--names PAT] [--except PAT]
+          [--in-place [--bak] [--force] | --dry-run] [--json]
+        Repairs the quote syntax of a CSV / TSV file, record by record and
+        streaming: a quote inside an unquoted field, text after a field's
+        closing quote, and an unclosed quoted field at the end of the file are
+        written again so each reads back as the same value. Every other byte,
+        line endings and other fields included, is copied as it is. A record
+        whose field count differs from the table's is counted and listed, not
+        rewritten. Output modes, guarded --in-place, --dry-run, batches and
+        --json records follow jsonl-fix; --no-header, --header, --skip, --quote
+        and --delimiter describe the table as in csv. Exit code 0 when every
+        record has the table's field count and no quote is wrong after the
+        run, 1 when any record still differs, 2 an error or a failed file.
   eval-check EVAL... [-r DIR [--names PAT] [--except PAT]]
           [--against TRAIN] [--field PATH] [--threshold 0.8] [--top N]
           [--keep OUT] [--keep-train OUT] [-o OUT]
@@ -898,7 +912,7 @@ Exit codes: 0 done, 1 nothing found or the files disagree (for the diff
 family and validate: they disagree, or there are problems), 2 error.
 ";
 
-const COMMANDS: [&str; 57] = [
+const COMMANDS: [&str; 58] = [
     "filter",
     "levels",
     "count",
@@ -921,6 +935,7 @@ const COMMANDS: [&str; 57] = [
     "extract",
     "validate",
     "jsonl-fix",
+    "csv-fix",
     "eval-check",
     "schema",
     "shapediff",
@@ -9500,6 +9515,335 @@ fn cmd_jsonl_fix(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> R
     Ok(if r.unrepaired > 0 { 1 } else { 0 })
 }
 
+/// What repairing one CSV file in place did: its report and whether the file's bytes changed.
+struct CsvFixed {
+    report: crate::csv_fix::FixReport,
+    changed: bool,
+}
+
+fn csv_fix_say(
+    err: &mut dyn Write,
+    r: &crate::csv_fix::FixReport,
+    lead: &str,
+    name: Option<&str>,
+) -> io::Result<()> {
+    if let Some(n) = name {
+        writeln!(err, "{n}:")?;
+    }
+    writeln!(err, "{lead}{}", r.summary())?;
+    if r.repaired > 0 {
+        writeln!(
+            err,
+            "{lead}fixed: stray quote {}, unclosed quote {}",
+            r.stray, r.unclosed
+        )?;
+    }
+    if !r.problems.is_empty() {
+        writeln!(err, "{lead}unrepaired:")?;
+        for p in &r.problems {
+            writeln!(
+                err,
+                "{lead}  {}: {} fields instead of {}",
+                p.line, p.got, p.want
+            )?;
+        }
+        if r.capped {
+            writeln!(
+                err,
+                "{lead}  (the list stops at {} records)",
+                crate::csv_fix::PROBLEMS_MAX
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn csv_fix_table(buf: &TextBuf, path: &Path, a: &Args) -> Res<csv::TableGuess> {
+    let here = display_path(path);
+    let mut g = table_of(buf, &here, a)?;
+    if let Some(d) = a.opt(&["--delimiter"]) {
+        g.dialect.delim = match d {
+            "tab" | "\\t" | "\t" => b'\t',
+            d if d.len() == 1 => d.as_bytes()[0],
+            d => return fail(format!("the delimiter is one character or tab, not {d}")),
+        };
+    }
+    Ok(g)
+}
+
+fn csv_fix_in_place(path: &Path, a: &Args, backup: bool, force: bool) -> Res<CsvFixed> {
+    if crate::decompress::detect(path).is_some() {
+        return fail(format!(
+            "{}: a compressed file cannot be rewritten in place; give -o OUT",
+            display_path(path)
+        ));
+    }
+    if let Some(m) = read_only_guard(path, force) {
+        return fail(m);
+    }
+    let (buf, _) = open(path)?;
+    let g = csv_fix_table(&buf, path, a)?;
+    let was = Witness::at(path);
+    let temp = crate::save::temp_path_for(path);
+    let temp_file =
+        crate::save::create_temp(&temp, path).map_err(|e| Fail(crate::save::describe(&e, path)))?;
+    let written = (|| -> Res<crate::csv_fix::FixReport> {
+        let mut w =
+            crate::decompress::guarded(&temp, io::BufWriter::with_capacity(8 << 20, &temp_file));
+        let r =
+            crate::csv_fix::fix_to(&buf, g.dialect, g.header, &mut w, &CancelToken::new(), None)
+                .map_err(|e| Fail(format!("{}: {e}", display_path(path))))?
+                .ok_or_else(|| Fail(format!("{}: cancelled", display_path(path))))?;
+        w.flush()
+            .map_err(|e| Fail(format!("{}: {e}", display_path(path))))?;
+        drop(w);
+        temp_file
+            .sync_all()
+            .map_err(|e| Fail(format!("{}: {e}", display_path(path))))?;
+        Ok(r)
+    })();
+    drop(temp_file);
+    let r = match written {
+        Ok(r) => r,
+        Err(e) => {
+            let _ = std::fs::remove_file(&temp);
+            return Err(e);
+        }
+    };
+    drop(buf);
+    let changed = r.repaired > 0;
+    if changed {
+        if let Some(stale) = in_place_stale(was.as_ref(), path, force) {
+            let _ = std::fs::remove_file(&temp);
+            return fail(in_place_words(stale, path));
+        }
+        crate::save::finalize(&temp, path, backup).map_err(Fail)?;
+    } else {
+        let _ = std::fs::remove_file(&temp);
+    }
+    Ok(CsvFixed { report: r, changed })
+}
+
+fn csv_fix_preview(path: &Path, a: &Args, batch: bool) -> Res<crate::csv_fix::FixReport> {
+    if batch && crate::decompress::detect(path).is_some() {
+        return fail(format!(
+            "{}: a compressed file cannot be rewritten in place; give -o OUT",
+            display_path(path)
+        ));
+    }
+    let (buf, _) = open(path)?;
+    let g = csv_fix_table(&buf, path, a)?;
+    let r = crate::csv_fix::fix_to(
+        &buf,
+        g.dialect,
+        g.header,
+        &mut io::sink(),
+        &CancelToken::new(),
+        None,
+    )
+    .map_err(|e| Fail(format!("{}: {e}", display_path(path))))?
+    .ok_or_else(|| Fail(format!("{}: cancelled", display_path(path))))?;
+    Ok(r)
+}
+
+fn cmd_csv_fix(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> Res<i32> {
+    let a = Args::parse(
+        args,
+        &[
+            "--in-place",
+            "--bak",
+            "--force",
+            "--dry-run",
+            "--no-header",
+            "--header",
+        ],
+        &[
+            "-o",
+            "--output",
+            "-r",
+            "--recursive",
+            "--names",
+            "--except",
+            "--skip",
+            "--quote",
+            "--delimiter",
+        ],
+    )?;
+    let output = a.opt(&["-o", "--output"]);
+    let recursive = a.opt(&["-r", "--recursive"]);
+    let names = a.opt(&["--names"]);
+    let except = a.opt(&["--except"]);
+    if (names.is_some() || except.is_some()) && recursive.is_none() {
+        return fail("--names and --except go with -r DIR");
+    }
+    let flag_in_place = a.flag(&["--in-place"]);
+    let dry_run = a.flag(&["--dry-run"]);
+    if flag_in_place && output.is_some() {
+        return fail("--in-place and -o OUT cannot be used together");
+    }
+    if dry_run && (flag_in_place || output.is_some()) {
+        return fail("--dry-run writes nothing: drop --in-place or -o");
+    }
+    let files = file_list(&a.rest, recursive, names, except, err)?;
+    if files.is_empty() {
+        return fail(match recursive {
+            Some(d) => format!("{d} holds no file to repair"),
+            None => "needs FILE".into(),
+        });
+    }
+    let batch = recursive.is_some() || files.len() > 1;
+    if batch && !flag_in_place && !dry_run {
+        return fail(if recursive.is_some() {
+            "-r repairs the files it finds: add --in-place, or --dry-run to report"
+        } else {
+            "repairing several files needs --in-place or --dry-run"
+        });
+    }
+    if batch && output.is_some() {
+        return fail("-o OUT names one output: a batch repairs every file in place instead");
+    }
+    let same_output =
+        !batch && output.is_some_and(|t| crate::repair::same_file(Path::new(t), &files[0]));
+    let in_place = flag_in_place || same_output;
+    let backup = a.flag(&["--bak"]);
+    let force = a.flag(&["--force"]);
+    if !in_place && (backup || force) {
+        return fail("--bak and --force only go with --in-place");
+    }
+    if batch {
+        let mut totals = crate::csv_fix::FixReport::default();
+        let (mut changed, mut unchanged, mut skipped, mut failed) = (0u64, 0, 0, 0);
+        for path in &files {
+            if crate::replace_files::ours(path) {
+                skipped += 1;
+                continue;
+            }
+            let outcome = if dry_run {
+                csv_fix_preview(path, &a, true).map(|report| CsvFixed {
+                    changed: report.repaired > 0,
+                    report,
+                })
+            } else {
+                csv_fix_in_place(path, &a, backup, force)
+            };
+            match outcome {
+                Ok(done) => {
+                    totals.add(&done.report);
+                    if done.changed {
+                        changed += 1;
+                    } else {
+                        unchanged += 1;
+                    }
+                    if json() {
+                        let mode = if dry_run { "preview" } else { "in-place" };
+                        writeln!(
+                            out,
+                            "{}",
+                            crate::json_findings::csv_fix_record(
+                                path,
+                                mode,
+                                done.changed,
+                                &done.report
+                            )
+                        )?;
+                    } else if done.changed || !done.report.problems.is_empty() {
+                        let name = display_path(path);
+                        csv_fix_say(err, &done.report, "  ", Some(&name))?;
+                    }
+                }
+                Err(Fail(m)) => {
+                    failed += 1;
+                    writeln!(err, "{m}")?;
+                }
+            }
+        }
+        if json() {
+            writeln!(
+                out,
+                "{}",
+                crate::json_findings::csv_fix_total_record(
+                    files.len(),
+                    changed,
+                    unchanged,
+                    skipped,
+                    failed,
+                    &totals
+                )
+            )?;
+        }
+        writeln!(
+            err,
+            "files: {} (changed {changed}, unchanged {unchanged}, skipped {skipped}, \
+             failed {failed})",
+            files.len()
+        )?;
+        writeln!(err, "{}", totals.summary())?;
+        if totals.repaired > 0 {
+            writeln!(
+                err,
+                "fixed: stray quote {}, unclosed quote {}",
+                totals.stray, totals.unclosed
+            )?;
+        }
+        return Ok(if failed > 0 {
+            2
+        } else if totals.unrepaired > 0 {
+            1
+        } else {
+            0
+        });
+    }
+    if json() && !in_place && !dry_run && output.is_none() {
+        return fail("--json reports a repair: add --in-place, -o OUT or --dry-run");
+    }
+    let path = &files[0];
+    if in_place {
+        let done = csv_fix_in_place(path, &a, backup, force)?;
+        if json() {
+            writeln!(
+                out,
+                "{}",
+                crate::json_findings::csv_fix_record(path, "in-place", done.changed, &done.report)
+            )?;
+        } else {
+            csv_fix_say(err, &done.report, "", None)?;
+        }
+        return Ok(if done.report.unrepaired > 0 { 1 } else { 0 });
+    }
+    if dry_run {
+        let r = csv_fix_preview(path, &a, false)?;
+        if json() {
+            writeln!(
+                out,
+                "{}",
+                crate::json_findings::csv_fix_record(path, "preview", r.repaired > 0, &r)
+            )?;
+        } else {
+            csv_fix_say(err, &r, "", None)?;
+        }
+        return Ok(if r.unrepaired > 0 { 1 } else { 0 });
+    }
+    let (buf, _) = open(path)?;
+    let g = csv_fix_table(&buf, path, &a)?;
+    let cancel = CancelToken::new();
+    let mut got = None;
+    with_output(output, out, |w| {
+        got = crate::csv_fix::fix_to(&buf, g.dialect, g.header, &mut &mut *w, &cancel, None)?;
+        Ok(())
+    })?;
+    let r = got.ok_or_else(|| Fail("cancelled".into()))?;
+    if json() {
+        writeln!(
+            out,
+            "{}",
+            crate::json_findings::csv_fix_record(path, "copy", r.repaired > 0, &r)
+        )?;
+    } else {
+        csv_fix_say(err, &r, "", None)?;
+    }
+    Ok(if r.unrepaired > 0 { 1 } else { 0 })
+}
+
 /// Checks one file and writes its problems to `out`. `label`, when given, prefixes every problem
 /// with the file it belongs to for a batch run. Returns how many problems were listed.
 fn validate_one(
@@ -11608,6 +11952,7 @@ fn run_command(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32
             | "shapediff"
             | "keydiff"
             | "jsonl-fix"
+            | "csv-fix"
             | "replace"
             | "repair"
             | "ledger"
@@ -11663,6 +12008,7 @@ fn run_command(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32
         "extract" => cmd_extract(rest, out),
         "validate" => cmd_validate(rest, out, err),
         "jsonl-fix" => cmd_jsonl_fix(rest, out, err),
+        "csv-fix" => cmd_csv_fix(rest, out, err),
         "eval-check" => cmd_eval_check(rest, out, err),
         "schema" => cmd_schema(rest, out, err),
         "shapediff" => cmd_shapediff(rest, out, err),
@@ -15410,6 +15756,306 @@ mod tests {
         assert_eq!(std::fs::read(&clean).unwrap(), b"{\"c\":3}\n");
         assert_eq!(std::fs::read(&latin).unwrap(), b"{\"s\":\"caf\xe9\"}\n");
         assert_eq!(std::fs::read(&temp).unwrap(), b"{'t': 1}\n");
+    }
+
+    #[test]
+    fn csv_fix_repairs_quote_dirt_and_copies_every_other_byte() {
+        let d = tempfile::tempdir().unwrap();
+        let original: &[u8] =
+            b"id,name,note\r\n1,ann,ok\r\n2,b\"ob,hi\r\n3,\"cy\"x,yo\r\n4,dan,\"open";
+        let dirty = file(&d, "dirty.csv", original);
+        let fixed: &[u8] =
+            b"id,name,note\r\n1,ann,ok\r\n2,\"b\"\"ob\",hi\r\n3,cyx,yo\r\n4,dan,open";
+        let (code, out, err) = run_args(&["csv-fix", &dirty]);
+        assert_eq!(code, 0, "{err}");
+        assert_eq!(out.as_bytes(), fixed);
+        assert_eq!(
+            err,
+            concat!(
+                "records: 5 (repaired 3, unrepaired 0)\n",
+                "fixed: stray quote 2, unclosed quote 1\n",
+            )
+        );
+        assert_eq!(std::fs::read(&dirty).unwrap(), original);
+        let clean = d.path().join("clean.csv");
+        let clean_s = clean.to_string_lossy().into_owned();
+        let (code, out, err) = run_args(&["csv-fix", &dirty, "-o", &clean_s]);
+        assert_eq!((code, out.as_str()), (0, ""), "{err}");
+        assert_eq!(std::fs::read(&clean).unwrap(), fixed);
+        assert!(err.starts_with("records: 5"), "{err}");
+        // Naming the input itself is the guarded in-place rewrite.
+        let (code, out, err) = run_args(&["csv-fix", &dirty, "-o", &dirty]);
+        assert_eq!((code, out.as_str()), (0, ""), "{err}");
+        assert_eq!(std::fs::read(&dirty).unwrap(), fixed);
+        // A clean TSV passes through byte for byte, tabs and CRLF included.
+        let ok = file(&d, "ok.tsv", b"a\tb\r\n1\t\"x\r\n\"\"y\"\"\"\r\n");
+        let (code, out, err) = run_args(&["csv-fix", &ok]);
+        assert_eq!(
+            (code, out.as_str(), err.as_str()),
+            (
+                0,
+                "a\tb\r\n1\t\"x\r\n\"\"y\"\"\"\r\n",
+                "records: 2 (repaired 0, unrepaired 0)\n"
+            )
+        );
+    }
+
+    #[test]
+    fn csv_fix_in_place_guards_the_file_it_rewrites() {
+        let d = tempfile::tempdir().unwrap();
+        let original: &[u8] = b"a,b\n1\n2,c\"d\n";
+        let dirty = file(&d, "dirty.csv", original);
+        let (code, out, err) = run_args(&["csv-fix", &dirty, "--in-place", "--bak"]);
+        assert_eq!((code, out.as_str()), (1, ""), "{err}");
+        assert_eq!(
+            err,
+            concat!(
+                "records: 3 (repaired 1, unrepaired 1)\n",
+                "fixed: stray quote 1, unclosed quote 0\n",
+                "unrepaired:\n",
+                "  2: 1 fields instead of 2\n",
+            )
+        );
+        assert_eq!(std::fs::read(&dirty).unwrap(), b"a,b\n1\n2,\"c\"\"d\"\n");
+        assert_eq!(
+            std::fs::read(format!("{dirty}.bak")).unwrap(),
+            original,
+            "--bak keeps the file as it was"
+        );
+        // A clean file is not rewritten, so no backup appears beside it.
+        let ok = file(&d, "ok.csv", b"a,b\n1,2\n");
+        let (code, _, err) = run_args(&["csv-fix", &ok, "--in-place", "--bak"]);
+        assert_eq!(code, 0, "{err}");
+        assert_eq!(std::fs::read(&ok).unwrap(), b"a,b\n1,2\n");
+        assert!(!Path::new(&format!("{ok}.bak")).exists());
+        // One output mode at a time, and nothing else takes --bak or --force.
+        for args in [
+            vec!["csv-fix", &dirty, "--in-place", "-o", &dirty],
+            vec!["csv-fix", &dirty, "--bak"],
+            vec!["csv-fix", &dirty, "--force"],
+            vec!["csv-fix", &dirty, "--dry-run", "--in-place"],
+            vec!["csv-fix", &dirty, "--dry-run", "--bak"],
+        ] {
+            let (code, _, err) = run_args(&args);
+            assert_eq!(code, 2, "{args:?}: {err}");
+        }
+        // A read-only file is left alone until --force asks otherwise.
+        let ro = file(&d, "ro.csv", b"a,b\n1,c\"d\n");
+        let mut p = std::fs::metadata(&ro).unwrap().permissions();
+        p.set_readonly(true);
+        std::fs::set_permissions(&ro, p).unwrap();
+        let (code, _, err) = run_args(&["csv-fix", &ro, "--in-place"]);
+        assert_eq!(code, 2);
+        assert!(err.contains("read-only"), "{err}");
+        assert_eq!(std::fs::read(&ro).unwrap(), b"a,b\n1,c\"d\n");
+        let (code, _, err) = run_args(&["csv-fix", &ro, "--in-place", "--force"]);
+        assert_eq!(code, 0, "{err}");
+        assert_eq!(std::fs::read(&ro).unwrap(), b"a,b\n1,\"c\"\"d\"\n");
+    }
+
+    #[test]
+    fn csv_fix_batch_repairs_a_folder_and_reports_totals() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("corpus");
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        let a = file(&d, "corpus/a.csv", b"a,b\n1,c\"d\n2,e\n");
+        let b = file(&d, "corpus/sub/b.csv", b"x,y\n1,\"open");
+        let clean = file(&d, "corpus/clean.csv", b"c,d\n3,4\n");
+        let skip = file(&d, "corpus/sub/skip.csv", b"a,b\n1,c\"d\n");
+        let temp = file(&d, "corpus/w.csv.verilume.tmp", b"a,b\n1,c\"d\n");
+        let dir_s = dir.to_string_lossy().into_owned();
+        let (code, out, err) = run_args(&[
+            "csv-fix",
+            "-r",
+            &dir_s,
+            "--names",
+            "*.csv*",
+            "--except",
+            "skip.csv",
+            "--in-place",
+            "--bak",
+        ]);
+        assert_eq!((code, out.as_str()), (0, ""), "{err}");
+        assert_eq!(std::fs::read(&a).unwrap(), b"a,b\n1,\"c\"\"d\"\n2,e\n");
+        assert_eq!(
+            std::fs::read(format!("{a}.bak")).unwrap(),
+            b"a,b\n1,c\"d\n2,e\n"
+        );
+        assert_eq!(std::fs::read(&b).unwrap(), b"x,y\n1,open");
+        assert_eq!(std::fs::read(format!("{b}.bak")).unwrap(), b"x,y\n1,\"open");
+        assert_eq!(std::fs::read(&clean).unwrap(), b"c,d\n3,4\n");
+        assert!(!Path::new(&format!("{clean}.bak")).exists());
+        assert_eq!(std::fs::read(&skip).unwrap(), b"a,b\n1,c\"d\n");
+        assert_eq!(std::fs::read(&temp).unwrap(), b"a,b\n1,c\"d\n");
+        assert!(
+            err.contains(&format!(
+                "{}:\n  records: 3 (repaired 1, unrepaired 0)\n  \
+                 fixed: stray quote 1, unclosed quote 0\n",
+                display_path(Path::new(&a))
+            )),
+            "{err}"
+        );
+        assert!(
+            err.contains(&format!(
+                "{}:\n  records: 2 (repaired 1, unrepaired 0)\n  \
+                 fixed: stray quote 0, unclosed quote 1\n",
+                display_path(Path::new(&b))
+            )),
+            "{err}"
+        );
+        assert!(
+            err.ends_with(concat!(
+                "files: 4 (changed 2, unchanged 1, skipped 1, failed 0)\n",
+                "records: 7 (repaired 2, unrepaired 0)\n",
+                "fixed: stray quote 1, unclosed quote 1\n",
+            )),
+            "{err}"
+        );
+        // A folder that reaches one file is still a folder run.
+        let one = d.path().join("one");
+        std::fs::create_dir_all(&one).unwrap();
+        let only = file(&d, "one/only.csv", b"a,b\n1,c\"d\n");
+        let one_s = one.to_string_lossy().into_owned();
+        let (code, _, err) = run_args(&["csv-fix", "-r", &one_s, "--in-place"]);
+        assert_eq!(code, 0, "{err}");
+        assert_eq!(std::fs::read(&only).unwrap(), b"a,b\n1,\"c\"\"d\"\n");
+        assert!(
+            err.ends_with(concat!(
+                "files: 1 (changed 1, unchanged 0, skipped 0, failed 0)\n",
+                "records: 2 (repaired 1, unrepaired 0)\n",
+                "fixed: stray quote 1, unclosed quote 0\n",
+            )),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn csv_fix_batch_needs_one_clear_output_mode() {
+        let d = tempfile::tempdir().unwrap();
+        let a = file(&d, "a.csv", b"a,b\n1,c\"d\n");
+        let b = file(&d, "b.csv", b"a,b\n1,e\"f\n");
+        let dir_s = d.path().to_string_lossy().into_owned();
+        let out_s = d.path().join("out.csv").to_string_lossy().into_owned();
+        for args in [
+            vec!["csv-fix", &a, &b],
+            vec!["csv-fix", "-r", &dir_s, "--names", "*.csv"],
+            vec!["csv-fix", "-r", &dir_s, "--in-place", "-o", &out_s],
+            vec!["csv-fix", &a, &b, "--in-place", "-o", &out_s],
+            vec!["csv-fix", &a, "--names", "*.csv"],
+            vec!["csv-fix", &a, "--except", "b.csv"],
+        ] {
+            let (code, out, err) = run_args(&args);
+            assert_eq!((code, out.as_str()), (2, ""), "{args:?}: {err}");
+        }
+        assert_eq!(std::fs::read(&a).unwrap(), b"a,b\n1,c\"d\n");
+        assert_eq!(std::fs::read(&b).unwrap(), b"a,b\n1,e\"f\n");
+        assert!(!Path::new(&out_s).exists());
+        let empty = d.path().join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        let empty_s = empty.to_string_lossy().into_owned();
+        let (code, _, err) =
+            run_args(&["csv-fix", "-r", &empty_s, "--names", "*.csv", "--in-place"]);
+        assert_eq!(code, 2);
+        assert!(err.contains("holds no file"), "{err}");
+    }
+
+    #[test]
+    fn csv_fix_dry_run_and_json_report_preview_and_copy() {
+        let d = tempfile::tempdir().unwrap();
+        let original: &[u8] = b"a,b\n1\n2,c\"d\n";
+        let dirty = file(&d, "dirty.csv", original);
+        let shown = display_path(Path::new(&dirty));
+        let (code, out, err) = run_args(&["csv-fix", &dirty, "--dry-run", "--json"]);
+        assert_eq!((code, err.as_str()), (1, ""), "{out}");
+        let v: serde_json::Value = serde_json::from_str(out.trim()).unwrap();
+        assert_eq!(
+            v,
+            serde_json::json!({
+                "file": shown,
+                "mode": "preview",
+                "changed": true,
+                "records": 3,
+                "repaired": 1,
+                "unrepaired": 1,
+                "fixes": {"stray_quote": 1, "unclosed_quote": 0},
+                "problems": [{"line": 2, "at": 4, "got": 1, "want": 2}],
+                "capped": false
+            })
+        );
+        assert_eq!(std::fs::read(&dirty).unwrap(), original);
+        // Writing to stdout leaves no room for the record.
+        let (code, out, err) = run_args(&["csv-fix", &dirty, "--json"]);
+        assert_eq!((code, err.as_str()), (2, ""), "{out}");
+        let v: serde_json::Value = serde_json::from_str(out.trim()).unwrap();
+        let msg = v["error"].as_str().unwrap();
+        assert!(
+            msg.contains("--in-place") && msg.contains("--dry-run"),
+            "{msg}"
+        );
+        // A copy reports the same record and writes the fixed CSV.
+        let copy = d.path().join("clean.csv");
+        let copy_s = copy.to_string_lossy().into_owned();
+        let (code, out, err) = run_args(&["csv-fix", &dirty, "-o", &copy_s, "--json"]);
+        assert_eq!((code, err.as_str()), (1, ""), "{out}");
+        let v: serde_json::Value = serde_json::from_str(out.trim()).unwrap();
+        assert_eq!(v["mode"], "copy");
+        assert_eq!(v["repaired"], 1);
+        assert_eq!(v["unrepaired"], 1);
+        assert_eq!(v["fixes"]["stray_quote"], 1);
+        assert_eq!(std::fs::read(&copy).unwrap(), b"a,b\n1\n2,\"c\"\"d\"\n");
+        // A batch preview writes one record per file and a closing total.
+        let dir = d.path().join("corpus");
+        std::fs::create_dir_all(&dir).unwrap();
+        let a = file(&d, "corpus/a.csv", b"a,b\n1,c\"d\n");
+        let clean = file(&d, "corpus/clean.csv", b"a,b\n1,2\n");
+        let temp = file(&d, "corpus/w.csv.verilume.tmp", b"a,b\n1,c\"d\n");
+        let dir_s = dir.to_string_lossy().into_owned();
+        let (code, out, err) = run_args(&[
+            "csv-fix",
+            "-r",
+            &dir_s,
+            "--names",
+            "*.csv*",
+            "--dry-run",
+            "--json",
+        ]);
+        assert_eq!(code, 0, "{out}\n{err}");
+        assert_eq!(
+            err,
+            concat!(
+                "files: 3 (changed 1, unchanged 1, skipped 1, failed 0)\n",
+                "records: 4 (repaired 1, unrepaired 0)\n",
+                "fixed: stray quote 1, unclosed quote 0\n",
+            )
+        );
+        let records: Vec<serde_json::Value> = out
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(records.len(), 3, "{out}");
+        assert_eq!(records[0]["file"], display_path(Path::new(&a)));
+        assert_eq!(records[0]["mode"], "preview");
+        assert_eq!(records[0]["repaired"], 1);
+        assert_eq!(records[1]["file"], display_path(Path::new(&clean)));
+        assert_eq!(records[1]["changed"], false);
+        assert_eq!(
+            records[2],
+            serde_json::json!({
+                "status": "total",
+                "files": 3,
+                "changed": 1,
+                "unchanged": 1,
+                "skipped": 1,
+                "failed": 0,
+                "records": 4,
+                "repaired": 1,
+                "unrepaired": 0,
+                "fixes": {"stray_quote": 1, "unclosed_quote": 0}
+            })
+        );
+        assert_eq!(std::fs::read(&a).unwrap(), b"a,b\n1,c\"d\n");
+        assert_eq!(std::fs::read(&clean).unwrap(), b"a,b\n1,2\n");
+        assert_eq!(std::fs::read(&temp).unwrap(), b"a,b\n1,c\"d\n");
     }
 
     #[test]

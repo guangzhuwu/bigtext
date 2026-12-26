@@ -1121,6 +1121,16 @@ keyboard shortcuts.
   be read is reported while the rest continue, work files are skipped, and closing counts on
   stderr say how many files were clean, had problems, were skipped or failed along with the total
   problems listed; exit code 2 means a file failed.
+- **CSV / TSV quote repair**: `verilume-cli csv-fix FILE... [-o OUT | --in-place [--bak] [--force] |
+  --dry-run] [--json]` streams a CSV / TSV file and rewrites only the fields whose quote syntax
+  the format cannot read back: a quote inside an unquoted field, text after a field's closing
+  quote and a quoted field left open at the end of the file; every other byte, line endings,
+  the file's encoding and other fields are copied as they are. A record whose field count differs
+  from the table's is counted and listed, not rewritten. `--delimiter`, `--quote`, `--skip`,
+  `--header` and `--no-header` describe the table, and `--dry-run`, guarded `--in-place` (`--bak`,
+  `--force`), batches (`FILE...` or `-r DIR` with `--names` and `--except`) and `--json` records
+  with a closing total follow `jsonl-fix`; exit code 0 means every record has the table's field
+  count afterwards, 1 means any still differs and 2 an error or a failed file.
 - **Evaluation-set near-duplicate and leakage check**: `verilume-cli eval-check EVAL`
   checks JSON Lines evaluation records for near-duplicates, and `--against TRAIN` names the
   evaluation records that also appear in a training file. The text is read from `messages`,
@@ -1882,7 +1892,7 @@ A row that names two classes has one half fixed in code and the other half warne
 | A save writes a sibling temp file and a killed process can leave it; nothing sweeps it | Documented | This section; Find in Files can list the leftover |
 | Syntax highlighting of a file over 64 KB starts in the background | Documented | Start of a comment/string may lag until the pass reaches the row; this section |
 | File comparison compares hashes + lengths and re-reads the whole document on each run; it does not follow later edits | Explicit warning, documented | The panel says when the comparison is outdated; a collision is astronomically unlikely |
-| Workspace mode is CLI-first; the window holds 50,000 rows, a writing plan is not implemented; `workspace index` caps at 1,000,000 files; `workspace diff` sees size and nanosecond mtime only | Explicit warning, documented | Header counts and `partial` markers; this section |
+| Workspace mode is CLI-first; the window holds 50,000 rows; a writing plan covers the batch actions listed above rather than every command; `workspace index` caps at 1,000,000 files; `workspace diff` sees size and nanosecond mtime only | Explicit warning, documented | Header counts and `partial` markers; this section |
 | Find in Files caps at 100,000 hits and 100,000 listed names; Go to file at 200,000 names | Explicit warning | "(stopped at …)" under hits or over the list; narrow the pattern or search a subfolder |
 | Agent read tools answer in samples (`"sampled": true`) and stop on byte budgets | Explicit warning | The result says how many of the asked lines it returned |
 | Smart alerts learn from a line's first 2,000 bytes, cap at 200,000 distinct patterns and keep the last 500 matches | Explicit warning, documented | The alerts list counts the dropped lines; this section |
